@@ -302,6 +302,32 @@ VALUES (@matchId, @accId, @reqId, @action, @status, @json, @ver);";
         await tx.CommitAsync(ct);
     }
 
+    public async Task SaveMatchResultAsync(
+        Guid matchId,
+        Guid accountId,
+        int placement,
+        int finalScore,
+        int completedTickets,
+        int routeScore,
+        int longestRouteBonus,
+        int rankPointsChange,
+        int reputationChange,
+        CancellationToken ct = default)
+    {
+        await _accounts.SaveMatchResultAsync(
+            matchId,
+            accountId,
+            placement,
+            finalScore,
+            completedTickets,
+            routeScore,
+            longestRouteBonus,
+            rankPointsChange,
+            reputationChange,
+            ct);
+        _log?.Ok("DB", $"Đã lưu MatchResults: MatchId={matchId}, AccountId={accountId}, Hạng={placement}, Điểm={finalScore}, RankDelta={rankPointsChange:+#;-#;0}");
+    }
+
     public async Task CompleteMatchAsync(
         Guid? matchId,
         Guid? roomId,

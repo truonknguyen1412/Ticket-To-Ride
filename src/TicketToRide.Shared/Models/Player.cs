@@ -14,6 +14,7 @@ public class Player
     public DateTime JoinedAtUtc { get; set; }
     public List<TrainCard> HandCards { get; set; } = new();
     public List<DestinationTicket> DestinationTickets { get; set; } = new();
+    public List<DestinationTicket> PendingTickets { get; set; } = new();
 
     public void AddTrainCard(TrainCard card) => HandCards.Add(card);
 

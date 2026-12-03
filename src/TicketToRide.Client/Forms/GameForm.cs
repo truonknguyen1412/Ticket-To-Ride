@@ -11,6 +11,8 @@ public sealed partial class GameForm : Form
 {
     readonly GameClient? _client;
     readonly bool _isOffline;
+    readonly bool _isBotMode;
+    readonly int _offlinePlayerCount;
     readonly MapData _map;
 
     GameState? _offlineState;
@@ -42,6 +44,8 @@ public sealed partial class GameForm : Form
     readonly Button _btnClaimRoute;
     readonly Button _btnLeave;
 
+    static readonly string[] TrainColors = ["Red", "Blue", "Green", "Yellow"];
+
     static readonly Dictionary<string, Color> Palette = new(StringComparer.OrdinalIgnoreCase)
     {
         ["RED"] = Color.FromArgb(204, 51, 51),
@@ -49,24 +53,82 @@ public sealed partial class GameForm : Form
         ["GREEN"] = Color.FromArgb(46, 148, 84),
         ["YELLOW"] = Color.FromArgb(228, 184, 44),
         ["BLACK"] = Color.FromArgb(44, 44, 48),
-        ["WHITE"] = Color.FromArgb(242, 240, 232),
+        ["WHITE"] = Color.FromArgb(245, 243, 236),
         ["ORANGE"] = Color.FromArgb(230, 122, 36),
         ["PINK"] = Color.FromArgb(218, 112, 168),
         ["LOCOMOTIVE"] = Color.FromArgb(142, 68, 173),
-        ["GRAY"] = Color.FromArgb(148, 152, 158)
+        ["GRAY"] = Color.FromArgb(142, 148, 156)
     };
 
-    public GameForm(GameClient client) : this(client, isOffline: false) { }
-    public GameForm() : this(null, isOffline: true) { }
+    enum LabelAnchor { Right, Left, Top, Bottom, TopLeft, TopRight, BottomRight }
 
-    GameForm(GameClient? client, bool isOffline)
+    // Căn chỉnh hướng nhãn riêng từng thành phố để không bao giờ che đường ray hay số toa
+    static readonly Dictionary<string, LabelAnchor> CityLabelAnchors = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["SAPA"] = LabelAnchor.Left,
+        ["SP"] = LabelAnchor.Left,
+        ["HAGIANG"] = LabelAnchor.Top,
+        ["HG"] = LabelAnchor.Top,
+        ["CAOBANG"] = LabelAnchor.Right,
+        ["CB"] = LabelAnchor.Right,
+        ["HALONG"] = LabelAnchor.Right,
+        ["HL"] = LabelAnchor.Right,
+        ["HAIPHONG"] = LabelAnchor.Right,
+        ["HP"] = LabelAnchor.Right,
+        ["HANOI"] = LabelAnchor.Right,
+        ["HN"] = LabelAnchor.Right,
+        ["NINHBINH"] = LabelAnchor.Right,
+        ["NB"] = LabelAnchor.Right,
+        ["VINH"] = LabelAnchor.Left,
+        ["DONGHOI"] = LabelAnchor.Left,
+        ["DH"] = LabelAnchor.Left,
+        ["HUE"] = LabelAnchor.Left,
+        ["DANANG"] = LabelAnchor.Right,
+        ["DN"] = LabelAnchor.Right,
+        ["QUANGNGAI"] = LabelAnchor.Right,
+        ["QN"] = LabelAnchor.Right,
+        ["KONTUM"] = LabelAnchor.Left,
+        ["KT"] = LabelAnchor.Left,
+        ["QUYNHON"] = LabelAnchor.Right,
+        ["QNH"] = LabelAnchor.Right,
+        ["PLEIKU"] = LabelAnchor.Left,
+        ["PK"] = LabelAnchor.Left,
+        ["BUONMATHUOT"] = LabelAnchor.Left,
+        ["BMT"] = LabelAnchor.Left,
+        ["NHATRANG"] = LabelAnchor.Right,
+        ["NT"] = LabelAnchor.Right,
+        ["DALAT"] = LabelAnchor.Left,
+        ["DL"] = LabelAnchor.Left,
+        ["PHANTHIET"] = LabelAnchor.Right,
+        ["PT"] = LabelAnchor.Right,
+        ["TPHCM"] = LabelAnchor.TopLeft,
+        ["HCM"] = LabelAnchor.TopLeft,
+        ["SG"] = LabelAnchor.TopLeft,
+        ["CANTHO"] = LabelAnchor.BottomRight,
+        ["CT"] = LabelAnchor.BottomRight,
+        ["PHUQUOC"] = LabelAnchor.Left,
+        ["PQ"] = LabelAnchor.Left,
+        ["CAMAU"] = LabelAnchor.Left,
+        ["CM"] = LabelAnchor.Left
+    };
+
+    public GameForm(GameClient client) : this(client, isOffline: false, isBotMode: false, offlinePlayerCount: 2) { }
+    public GameForm() : this(null, isOffline: true, isBotMode: true, offlinePlayerCount: 3) { }
+    public GameForm(bool isBotMode, int offlinePlayerCount)
+        : this(null, isOffline: true, isBotMode: isBotMode, offlinePlayerCount: Math.Clamp(offlinePlayerCount, 2, 4)) { }
+
+    GameForm(GameClient? client, bool isOffline, bool isBotMode, int offlinePlayerCount)
     {
         _client = client;
         _isOffline = isOffline;
+        _isBotMode = isBotMode;
+        _offlinePlayerCount = Math.Clamp(offlinePlayerCount, 2, 4);
         _map = MapData.Load();
 
         Text = isOffline
-            ? "Ticket to Ride: Vietnam — Luyện tập Offline (Đấu Bot)"
+            ? (isBotMode
+                ? $"Ticket to Ride: Vietnam — Đấu Bot ({_offlinePlayerCount} người)"
+                : $"Ticket to Ride: Vietnam — Chung một máy ({_offlinePlayerCount} người)")
             : $"Ticket to Ride: Vietnam — Trận đấu Online ({client?.PlayerName})";
         Size = new Size(1340, 840);
         MinimumSize = new Size(1160, 740);
@@ -258,10 +320,11 @@ public sealed partial class GameForm : Form
         _mapCanvas = new DoubleBufferedPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = Color.FromArgb(234, 228, 212)
+            BackColor = Color.FromArgb(212, 229, 238) // Màu biển Đông
         };
         _mapCanvas.Paint += OnPaintMap;
         _mapCanvas.MouseClick += OnMapMouseClick;
+        _mapCanvas.Resize += (_, _) => _mapCanvas.Invalidate();
 
         Controls.Add(_mapCanvas);
         Controls.Add(bottomPanel);
@@ -300,8 +363,15 @@ public sealed partial class GameForm : Form
         base.OnFormClosed(e);
     }
 
+    string GetOfflinePlayerName(int index)
+    {
+        if (_isBotMode)
+            return index == 0 ? "Bạn" : $"Bot #{index}";
+        return $"Người chơi #{index + 1}";
+    }
+
     // =========================================================================
-    // ĐỒNG HỒ ĐẾM NGƯỢC LƯỢT ĐI (VỀ 0s)
+    // ĐỒNG HỒ ĐẾM NGƯỢC LƯỢT ĐI
     // =========================================================================
 
     void ResetTurnCountdown(string turnKey, bool active)
@@ -361,9 +431,11 @@ public sealed partial class GameForm : Form
             _turnCountdownTimer.Stop();
             if (_isOffline && _offlineState != null && !_offlineState.IsSetupPhase && !_offlineState.IsGameEnded())
             {
-                if (_offlineState.CurrentPlayerId == _offlineHumanId)
+                int curIdx = _offlineState.Players.FindIndex(p => p.MatchPlayerId == _offlineState.CurrentPlayerId);
+                bool isHumanTurn = !_isBotMode || curIdx == 0;
+                if (isHumanTurn)
                 {
-                    _lblStatus.Text = "Hết thời gian lượt! Hệ thống tự động chuyển lượt sang Bot.";
+                    _lblStatus.Text = $"Hết thời gian lượt! Tự động chuyển lượt sang {GetOfflinePlayerName((curIdx + 1) % _offlineState.Players.Count)}.";
                     _offlineState.EndTurn();
                     RefreshOfflineUi();
                 }
@@ -372,20 +444,24 @@ public sealed partial class GameForm : Form
     }
 
     // =========================================================================
-    // CHẾ ĐỘ OFFLINE (ĐẤU VỚI BOT AI)
+    // CHẾ ĐỘ OFFLINE
     // =========================================================================
 
     void InitOfflineMatch()
     {
-        var ids = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
-        _offlineState = GameSetup.Create(_map, ids, ["Red", "Blue", "Green"], _rng);
+        var ids = Enumerable.Range(0, _offlinePlayerCount).Select(_ => Guid.NewGuid()).ToList();
+        var colors = Enumerable.Range(0, _offlinePlayerCount).Select(i => TrainColors[i % TrainColors.Length]).ToList();
+        _offlineState = GameSetup.Create(_map, ids, colors, _rng);
         _offlineHumanId = _offlineState.Players[0].MatchPlayerId;
 
-        for (int i = 1; i < _offlineState.Players.Count; i++)
+        if (_isBotMode)
         {
-            var bot = _offlineState.Players[i];
-            var keep = bot.PendingTickets.Take(2).Select(t => t.TicketCode).ToList();
-            TicketRules.KeepTickets(_offlineState, bot.MatchPlayerId, keep);
+            for (int i = 1; i < _offlineState.Players.Count; i++)
+            {
+                var bot = _offlineState.Players[i];
+                var keep = bot.PendingTickets.Take(2).Select(t => t.TicketCode).ToList();
+                TicketRules.KeepTickets(_offlineState, bot.MatchPlayerId, keep);
+            }
         }
 
         RefreshOfflineUi();
@@ -395,48 +471,51 @@ public sealed partial class GameForm : Form
     {
         if (_offlineState == null || IsDisposed) return;
         var gs = _offlineState;
-        var me = gs.Players.First(p => p.MatchPlayerId == _offlineHumanId);
-        bool myTurn = !gs.IsSetupPhase && gs.CurrentPlayerId == _offlineHumanId;
+        int curIdx = Math.Max(0, gs.Players.FindIndex(p => p.MatchPlayerId == gs.CurrentPlayerId));
+        var activePlayer = gs.Players[curIdx];
+        var viewerPlayer = _isBotMode ? gs.Players[0] : activePlayer;
+        bool activeIsBot = _isBotMode && curIdx > 0;
+        bool canAct = !gs.IsSetupPhase && !gs.IsGameEnded() && !activeIsBot;
 
         _lblTurnInfo.Text = gs.IsGameEnded()
             ? "TRẬN ĐẤU ĐÃ KẾT THÚC!"
             : gs.IsSetupPhase
-                ? "Giai đoạn chuẩn bị: Hãy chọn Vé nhiệm vụ ban đầu!"
-                : myTurn
-                    ? $"LƯỢT CỦA BẠN (Lượt #{gs.TurnNumber}) — Đã rút {gs.CardsDrawnThisTurn}/2 thẻ"
-                    : $"Đang chờ Bot đi (Lượt #{gs.TurnNumber})...";
+                ? $"Giai đoạn chuẩn bị: {GetOfflinePlayerName(curIdx)} chọn Vé nhiệm vụ ban đầu!"
+                : activeIsBot
+                    ? $"Đang chờ {GetOfflinePlayerName(curIdx)} đi (Lượt #{gs.TurnNumber})..."
+                    : $"LƯỢT CỦA {GetOfflinePlayerName(curIdx).ToUpperInvariant()} (Lượt #{gs.TurnNumber}) — Đã rút {gs.CardsDrawnThisTurn}/2 thẻ";
 
         ResetTurnCountdown($"OFF_{gs.TurnNumber}_{gs.CurrentPlayerId}", !gs.IsSetupPhase && !gs.IsGameEnded());
 
-        _btnDrawDeck.Enabled = myTurn && !gs.IsGameEnded();
-        _btnDrawTickets.Enabled = myTurn && gs.CardsDrawnThisTurn == 0 && !gs.IsGameEnded();
-        _btnClaimRoute.Enabled = myTurn && gs.CardsDrawnThisTurn == 0 && !gs.IsGameEnded();
+        _btnDrawDeck.Enabled = canAct;
+        _btnDrawTickets.Enabled = canAct && gs.CardsDrawnThisTurn == 0;
+        _btnClaimRoute.Enabled = canAct && gs.CardsDrawnThisTurn == 0;
 
         _playersList.Items.Clear();
         for (int i = 0; i < gs.Players.Count; i++)
         {
             var p = gs.Players[i];
-            string tag = p.MatchPlayerId == _offlineHumanId ? "Bạn" : $"Bot #{i}";
+            string tag = GetOfflinePlayerName(i);
             string turnMark = p.MatchPlayerId == gs.CurrentPlayerId ? "▶ " : "   ";
             _playersList.Items.Add($"{turnMark}{tag} [{p.TrainColor}] — Điểm: {p.RouteScore} | Toa: {p.RemainingTrains} | Bài: {p.HandCards.Count}");
         }
 
         _ticketsList.Items.Clear();
-        foreach (var t in me.DestinationTickets)
+        foreach (var t in viewerPlayer.DestinationTickets)
         {
-            bool done = Scoring.IsConnected(gs, me, t.CityACode, t.CityBCode);
+            bool done = Scoring.IsConnected(gs, viewerPlayer, t.CityACode, t.CityBCode);
             _ticketsList.Items.Add($"{(done ? "[XONG]" : "[CHƯA]")} {t.CityACode} ↔ {t.CityBCode} (+{t.Points}đ)");
         }
 
-        RenderFaceUpCards(gs.FaceUpCards, myTurn && !gs.IsGameEnded());
-        RenderHandCards(me.HandCards);
+        RenderFaceUpCards(gs.FaceUpCards, canAct);
+        RenderHandCards(viewerPlayer.HandCards);
         _mapCanvas.Invalidate();
 
-        if (me.PendingTickets.Count > 0 && !_ticketDialogShowing)
+        if (activePlayer.PendingTickets.Count > 0 && !activeIsBot && !_ticketDialogShowing)
         {
-            PromptSelectTickets(me.PendingTickets, isInitial: gs.IsSetupPhase, codes =>
+            PromptSelectTickets(activePlayer.PendingTickets, isInitial: gs.IsSetupPhase, codes =>
             {
-                var res = TicketRules.KeepTickets(gs, _offlineHumanId, codes);
+                var res = TicketRules.KeepTickets(gs, activePlayer.MatchPlayerId, codes);
                 if (!res.Ok) MessageBox.Show(res.Message, "Lỗi chọn vé");
                 RefreshOfflineUi();
             });
@@ -451,34 +530,39 @@ public sealed partial class GameForm : Form
             var lines = results.Select(r =>
             {
                 int pIdx = gs.Players.FindIndex(x => x.MatchPlayerId == r.MatchPlayerId);
-                string name = pIdx == 0 ? "Bạn" : $"Bot #{pIdx}";
+                string name = pIdx >= 0 ? GetOfflinePlayerName(pIdx) : "Người chơi";
                 return $"Hạng {r.Place}: {name} — Tổng {r.Total}đ (Tuyến {r.RouteScore}, Vé +{r.TicketBonus}/-{r.TicketPenalty}, Dài nhất +{r.LongestRouteBonus})";
             });
             MessageBox.Show(string.Join(Environment.NewLine, lines), "Kết quả trận đấu Offline");
             return;
         }
 
-        if (!gs.IsSetupPhase && !gs.IsGameEnded() && gs.CurrentPlayerId != _offlineHumanId)
+        if (_isBotMode && !gs.IsSetupPhase && !gs.IsGameEnded() && curIdx > 0)
             RunBotsIfNeeded();
     }
 
     async void RunBotsIfNeeded()
     {
-        if (_botLoopRunning || _offlineState == null || _offlineState.IsSetupPhase || _offlineState.IsGameEnded())
+        if (_botLoopRunning || !_isBotMode || _offlineState == null || _offlineState.IsSetupPhase || _offlineState.IsGameEnded())
             return;
 
         _botLoopRunning = true;
         try
         {
-            while (!IsDisposed && _offlineState != null && !_offlineState.IsGameEnded() && _offlineState.CurrentPlayerId != _offlineHumanId)
+            while (!IsDisposed && _offlineState != null && !_offlineState.IsGameEnded())
             {
+                int curIdx = _offlineState.Players.FindIndex(p => p.MatchPlayerId == _offlineState.CurrentPlayerId);
+                if (curIdx <= 0) break;
+
                 await Task.Delay(650);
-                if (IsDisposed || _offlineState == null || _offlineState.IsGameEnded() || _offlineState.CurrentPlayerId == _offlineHumanId)
+                if (IsDisposed || _offlineState == null || _offlineState.IsGameEnded())
                     break;
 
-                var bot = _offlineState.GetCurrentPlayer();
-                if (bot.MatchPlayerId == _offlineHumanId)
-                    break;
+                curIdx = _offlineState.Players.FindIndex(p => p.MatchPlayerId == _offlineState.CurrentPlayerId);
+                if (curIdx <= 0) break;
+
+                var bot = _offlineState.Players[curIdx];
+                string botName = GetOfflinePlayerName(curIdx);
 
                 bool acted = false;
                 foreach (var r in _offlineState.Routes.Where(x => !x.IsClaimed()).OrderByDescending(x => x.RouteLength))
@@ -487,7 +571,7 @@ public sealed partial class GameForm : Form
                     var cards = PickBotCardsForRoute(bot, r);
                     if (cards != null && RouteRules.TryClaim(_offlineState, bot.MatchPlayerId, r.RouteCode, cards).Ok)
                     {
-                        _lblStatus.Text = $"Bot đã chiếm tuyến {r.CityACode} ↔ {r.CityBCode} ({r.RouteLength} toa).";
+                        _lblStatus.Text = $"{botName} đã chiếm tuyến {r.CityACode} ↔ {r.CityBCode} ({r.RouteLength} toa).";
                         acted = true;
                         break;
                     }
@@ -507,7 +591,7 @@ public sealed partial class GameForm : Form
                     }
                     if (_offlineState.CurrentPlayerId == bot.MatchPlayerId)
                         _offlineState.EndTurn();
-                    _lblStatus.Text = "Bot vừa rút thẻ tàu.";
+                    _lblStatus.Text = $"{botName} vừa rút thẻ tàu.";
                 }
 
                 RefreshOfflineUi();
@@ -536,7 +620,7 @@ public sealed partial class GameForm : Form
     }
 
     // =========================================================================
-    // CHẾ ĐỘ ONLINE (ĐỌC DỮ LIỆU TỪ GAME_SNAPSHOT)
+    // CHẾ ĐỘ ONLINE
     // =========================================================================
 
     void OnOnlineSnapshotReceived(JsonElement snap)
@@ -649,9 +733,9 @@ public sealed partial class GameForm : Form
         {
             if (_isOffline && _offlineState != null)
             {
-                var r = TrainCardRules.DrawFromDeck(_offlineState, _offlineHumanId, _rng);
+                var r = TrainCardRules.DrawFromDeck(_offlineState, _offlineState.CurrentPlayerId, _rng);
                 if (!r.Ok) { _lblStatus.Text = r.Message; return; }
-                _lblStatus.Text = "Bạn vừa rút 1 thẻ từ chồng rút.";
+                _lblStatus.Text = "Đã rút 1 thẻ từ chồng rút.";
                 RefreshOfflineUi();
             }
             else if (_client != null)
@@ -668,9 +752,9 @@ public sealed partial class GameForm : Form
         {
             if (_isOffline && _offlineState != null)
             {
-                var r = TrainCardRules.DrawFaceUp(_offlineState, _offlineHumanId, index, _rng);
+                var r = TrainCardRules.DrawFaceUp(_offlineState, _offlineState.CurrentPlayerId, index, _rng);
                 if (!r.Ok) { _lblStatus.Text = r.Message; return; }
-                _lblStatus.Text = "Bạn vừa rút 1 thẻ mở.";
+                _lblStatus.Text = "Đã rút 1 thẻ mở.";
                 RefreshOfflineUi();
             }
             else if (_client != null)
@@ -687,7 +771,7 @@ public sealed partial class GameForm : Form
         {
             if (_isOffline && _offlineState != null)
             {
-                var r = TicketRules.DrawTickets(_offlineState, _offlineHumanId, _rng);
+                var r = TicketRules.DrawTickets(_offlineState, _offlineState.CurrentPlayerId, _rng);
                 if (!r.Ok) { _lblStatus.Text = r.Message; return; }
                 RefreshOfflineUi();
             }
@@ -717,7 +801,7 @@ public sealed partial class GameForm : Form
             var chosen = _selectedCardIds.ToList();
             if (_isOffline && _offlineState != null)
             {
-                var r = RouteRules.TryClaim(_offlineState, _offlineHumanId, _selectedRouteCode, chosen);
+                var r = RouteRules.TryClaim(_offlineState, _offlineState.CurrentPlayerId, _selectedRouteCode, chosen);
                 if (!r.Ok) { _lblStatus.Text = r.Message; return; }
                 _selectedCardIds.Clear();
                 _selectedRouteCode = null;
@@ -747,7 +831,7 @@ public sealed partial class GameForm : Form
     }
 
     // =========================================================================
-    // VẼ THẺ BÀI & BẢN ĐỒ VIỆT NAM
+    // VẼ THẺ BÀI & BẢN ĐỒ VIỆT NAM HÌNH CHỮ S
     // =========================================================================
 
     void RenderFaceUpCards(List<TrainCard> cards, bool canClick)
@@ -808,100 +892,369 @@ public sealed partial class GameForm : Form
         }
     }
 
+    (float ScaleX, float ScaleY, float OffX, float OffY, float MinX, float MinY, float WorldW, float WorldH) GetMapViewport()
+    {
+        if (_map.Cities.Count == 0)
+            return (1f, 1f, 0f, 0f, 0f, 0f, 1f, 1f);
+
+        float minX = _map.Cities.Min(c => c.X);
+        float maxX = _map.Cities.Max(c => c.X);
+        float minY = _map.Cities.Min(c => c.Y);
+        float maxY = _map.Cities.Max(c => c.Y);
+
+        float worldW = Math.Max(1f, maxX - minX);
+        float worldH = Math.Max(1f, maxY - minY);
+
+        float padLeft = 145f;
+        float padRight = 155f;
+        float padTop = 44f;
+        float padBottom = 42f;
+
+        float availW = Math.Max(140f, _mapCanvas.Width - padLeft - padRight);
+        float availH = Math.Max(140f, _mapCanvas.Height - padTop - padBottom);
+
+        // Giữ tỷ lệ chữ S Việt Nam thanh thoát, mở rộng nhẹ chiều ngang để các tuyến miền Bắc/Trung thoáng
+        float baseScale = Math.Min(availW / (worldW * 1.16f), availH / worldH);
+        float scaleX = baseScale * 1.16f;
+        float scaleY = baseScale;
+
+        float offX = padLeft + (availW - worldW * scaleX) / 2f;
+        float offY = padTop + (availH - worldH * scaleY) / 2f;
+        return (scaleX, scaleY, offX, offY, minX, minY, worldW, worldH);
+    }
+
+    PointF NormToScreen(float nx, float ny, (float ScaleX, float ScaleY, float OffX, float OffY, float MinX, float MinY, float WorldW, float WorldH) vp)
+        => new(vp.OffX + nx * vp.WorldW * vp.ScaleX, vp.OffY + ny * vp.WorldH * vp.ScaleY);
+
+    PointF CityToScreen(City c, (float ScaleX, float ScaleY, float OffX, float OffY, float MinX, float MinY, float WorldW, float WorldH) vp)
+        => new(vp.OffX + (c.X - vp.MinX) * vp.ScaleX, vp.OffY + (c.Y - vp.MinY) * vp.ScaleY);
+
+    void DrawVietnamGeography(Graphics g, (float ScaleX, float ScaleY, float OffX, float OffY, float MinX, float MinY, float WorldW, float WorldH) vp)
+    {
+        // Lưới kinh tuyến / vĩ tuyến nhẹ trên biển Đông
+        using (var gridPen = new Pen(Color.FromArgb(45, 92, 132, 162), 1f) { DashStyle = DashStyle.Dot })
+        {
+            for (int x = 60; x < _mapCanvas.Width; x += 90)
+                g.DrawLine(gridPen, x, 0, x, _mapCanvas.Height);
+            for (int y = 60; y < _mapCanvas.Height; y += 90)
+                g.DrawLine(gridPen, 0, y, _mapCanvas.Width, y);
+        }
+
+        // Đường bao lãnh thổ đất liền Việt Nam hình chữ S (tọa độ chuẩn hóa ôm sát các thành phố)
+        var mainlandNorm = new (float X, float Y)[]
+        {
+            (-0.14f, -0.02f), // Tây Bắc (Điện Biên / Lai Châu)
+            ( 0.04f, -0.06f), // Lào Cai / Sa Pa
+            ( 0.34f, -0.09f), // Cực Bắc Lũng Cú - Hà Giang
+            ( 0.66f, -0.07f), // Cao Bằng
+            ( 0.88f, -0.01f), // Móng Cái / Lạng Sơn
+            ( 0.94f,  0.08f), // Vịnh Hạ Long
+            ( 0.72f,  0.14f), // Hải Phòng - Đồ Sơn
+            ( 0.56f,  0.19f), // Nam Định / Ninh Bình
+            ( 0.51f,  0.27f), // Thanh Hóa / Vinh
+            ( 0.67f,  0.35f), // Hà Tĩnh / Đồng Hới
+            ( 0.81f,  0.42f), // Quảng Trị / Huế
+            ( 0.93f,  0.47f), // Đà Nẵng / Hội An
+            ( 1.00f,  0.55f), // Quảng Ngãi
+            ( 1.03f,  0.64f), // Quy Nhơn / Phú Yên
+            ( 1.02f,  0.75f), // Nha Trang / Cam Ranh
+            ( 0.96f,  0.86f), // Phan Rang / Phan Thiết
+            ( 0.72f,  0.90f), // Vũng Tàu / cửa sông Cửu Long
+            ( 0.45f,  0.97f), // Bạc Liêu / Sóc Trăng
+            ( 0.28f,  1.05f), // Mũi Cà Mau
+            ( 0.21f,  1.01f), // Năm Căn
+            ( 0.22f,  0.92f), // Rạch Giá / Kiên Giang
+            ( 0.31f,  0.86f), // Hà Tiên / Châu Đốc
+            ( 0.45f,  0.82f), // Tây Ninh / Bình Phước
+            ( 0.54f,  0.72f), // Đắk Nông / Buôn Ma Thuột
+            ( 0.55f,  0.62f), // Gia Lai / Pleiku
+            ( 0.56f,  0.52f), // Kon Tum / Ngọc Linh
+            ( 0.72f,  0.45f), // Tây Quảng Nam
+            ( 0.61f,  0.39f), // Tây Quảng Bình
+            ( 0.44f,  0.31f), // Tây Nghệ An
+            ( 0.35f,  0.22f), // Tây Thanh Hóa / Hòa Bình
+            ( 0.14f,  0.14f), // Sơn La
+            (-0.08f,  0.07f)  // Sông Đà
+        };
+
+        var mainlandPts = mainlandNorm.Select(p => NormToScreen(p.X, p.Y, vp)).ToArray();
+
+        using var mainlandPath = new GraphicsPath();
+        mainlandPath.AddClosedCurve(mainlandPts, 0.32f);
+
+        // Đổ bóng bờ biển (thềm lục địa xanh ngọc nhạt)
+        using (var shelfPen = new Pen(Color.FromArgb(115, 132, 188, 212), 18f) { LineJoin = LineJoin.Round })
+            g.DrawPath(shelfPen, mainlandPath);
+
+        // Nền đất liền hình chữ S màu ngà ấm
+        using (var landBrush = new SolidBrush(Color.FromArgb(245, 238, 220)))
+            g.FillPath(landBrush, mainlandPath);
+
+        // Đường viền bờ biển & biên giới mảnh sắc nét
+        using (var coastPen = new Pen(Color.FromArgb(148, 134, 108), 2.2f))
+            g.DrawPath(coastPen, mainlandPath);
+
+        // Đảo Phú Quốc
+        var pqCenter = NormToScreen(0.06f, 0.90f, vp);
+        var pqRect = new RectangleF(pqCenter.X - 16f, pqCenter.Y - 22f, 24f, 38f);
+        using (var landBrush = new SolidBrush(Color.FromArgb(245, 238, 220)))
+        using (var coastPen = new Pen(Color.FromArgb(148, 134, 108), 1.8f))
+        {
+            g.FillEllipse(landBrush, pqRect);
+            g.DrawEllipse(coastPen, pqRect);
+        }
+
+        // Quần đảo Hoàng Sa & Trường Sa + nhãn Biển Đông
+        using var seaFont = new Font("Segoe UI", 9.5f, FontStyle.Italic);
+        using var islandFont = new Font("Segoe UI", 7.8f, FontStyle.Italic);
+        using var seaBrush = new SolidBrush(Color.FromArgb(62, 106, 138));
+
+        var hsPt = NormToScreen(1.24f, 0.44f, vp);
+        g.FillEllipse(seaBrush, hsPt.X - 3, hsPt.Y - 3, 5, 5);
+        g.FillEllipse(seaBrush, hsPt.X + 7, hsPt.Y + 2, 4, 4);
+        g.DrawString("Quần đảo Hoàng Sa\n(Việt Nam)", islandFont, seaBrush, hsPt.X - 18, hsPt.Y + 8);
+
+        var bdPt = NormToScreen(1.22f, 0.62f, vp);
+        g.DrawString("BIỂN ĐÔNG", seaFont, seaBrush, bdPt.X - 12, bdPt.Y);
+
+        var tsPt = NormToScreen(1.24f, 0.80f, vp);
+        g.FillEllipse(seaBrush, tsPt.X - 4, tsPt.Y - 2, 5, 5);
+        g.FillEllipse(seaBrush, tsPt.X + 6, tsPt.Y + 4, 4, 4);
+        g.FillEllipse(seaBrush, tsPt.X + 1, tsPt.Y - 8, 4, 4);
+        g.DrawString("Quần đảo Trường Sa\n(Việt Nam)", islandFont, seaBrush, tsPt.X - 18, tsPt.Y + 10);
+    }
+
+    (PointF P1, PointF P2, PointF Mid) GetRouteSegment(
+        Route r, City ca, City cb, bool hasTwin,
+        (float ScaleX, float ScaleY, float OffX, float OffY, float MinX, float MinY, float WorldW, float WorldH) vp)
+    {
+        var p1 = CityToScreen(ca, vp);
+        var p2 = CityToScreen(cb, vp);
+
+        if (hasTwin)
+        {
+            var a = p1;
+            var b = p2;
+            if (a.X > b.X || (Math.Abs(a.X - b.X) < 0.01f && a.Y > b.Y))
+                (a, b) = (b, a);
+
+            float dx = b.X - a.X;
+            float dy = b.Y - a.Y;
+            float len = Math.Max(1f, MathF.Sqrt(dx * dx + dy * dy));
+            float nx = -dy / len;
+            float ny = dx / len;
+            float shift = r.ParallelIndex == 2 ? 6.5f : -6.5f;
+
+            p1 = new PointF(p1.X + nx * shift, p1.Y + ny * shift);
+            p2 = new PointF(p2.X + nx * shift, p2.Y + ny * shift);
+        }
+
+        var mid = new PointF((p1.X + p2.X) / 2f, (p1.Y + p2.Y) / 2f);
+        return (p1, p2, mid);
+    }
+
+    HashSet<string> BuildDoubleRoutePairs()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var r in _map.Routes)
+        {
+            string key = GetRoutePairKey(r);
+            counts[key] = counts.GetValueOrDefault(key) + 1;
+        }
+        return counts.Where(kv => kv.Value > 1).Select(kv => kv.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    static string GetRoutePairKey(Route r) =>
+        string.Compare(r.CityACode, r.CityBCode, StringComparison.OrdinalIgnoreCase) <= 0
+            ? $"{r.CityACode}|{r.CityBCode}"
+            : $"{r.CityBCode}|{r.CityACode}";
+
     void OnPaintMap(object? sender, PaintEventArgs e)
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
-        float scaleX = (_mapCanvas.Width - 80f) / 1000f;
-        float scaleY = (_mapCanvas.Height - 60f) / 1200f;
-        float scale = Math.Min(scaleX, scaleY);
-        float offX = (_mapCanvas.Width - 1000f * scale) / 2f;
-        float offY = (_mapCanvas.Height - 1200f * scale) / 2f;
+        var vp = GetMapViewport();
 
-        PointF ToScreen(City c) => new(offX + c.X * scale, offY + c.Y * scale);
+        // 0. Vẽ nền bản đồ địa lý Việt Nam hình chữ S
+        DrawVietnamGeography(g, vp);
+
         var cityLookup = _map.Cities.ToDictionary(c => c.CityCode, c => c);
+        var doublePairs = BuildDoubleRoutePairs();
 
         var routeOwners = new Dictionary<string, string?>();
+        var playerColors = new Dictionary<string, Color>();
+
         if (_isOffline && _offlineState != null)
         {
+            foreach (var p in _offlineState.Players)
+                playerColors[p.MatchPlayerId.ToString()] = Palette.GetValueOrDefault(p.TrainColor, Color.DarkRed);
             foreach (var r in _offlineState.Routes)
                 routeOwners[r.RouteCode] = r.OwnerMatchPlayerId?.ToString();
         }
-        else if (_onlineSnapshot is JsonElement snap && snap.TryGetProperty("routes", out var rArr))
+        else if (_onlineSnapshot is JsonElement snap)
         {
-            foreach (var r in rArr.EnumerateArray())
+            if (snap.TryGetProperty("players", out var pArr))
             {
-                string rc = r.GetProperty("routeCode").GetString() ?? "";
-                string? owner = r.TryGetProperty("ownerPlayerId", out var op) && op.ValueKind == JsonValueKind.String
-                    ? op.GetString()
-                    : null;
-                routeOwners[rc] = owner;
+                foreach (var p in pArr.EnumerateArray())
+                {
+                    string pid = p.GetProperty("playerId").GetString() ?? "";
+                    string col = p.GetProperty("trainColor").GetString() ?? "RED";
+                    playerColors[pid] = Palette.GetValueOrDefault(col, Color.DarkRed);
+                }
+            }
+            if (snap.TryGetProperty("routes", out var rArr))
+            {
+                foreach (var r in rArr.EnumerateArray())
+                {
+                    string rc = r.GetProperty("routeCode").GetString() ?? "";
+                    string? owner = r.TryGetProperty("ownerPlayerId", out var op) && op.ValueKind == JsonValueKind.String
+                        ? op.GetString()
+                        : null;
+                    routeOwners[rc] = owner;
+                }
             }
         }
+
+        // 1. Vẽ các tuyến đường & từng đốt toa tàu
+        using var badgeFont = new Font("Segoe UI", 8f, FontStyle.Bold);
+        using var sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
 
         foreach (var r in _map.Routes)
         {
             if (!cityLookup.TryGetValue(r.CityACode, out var ca) || !cityLookup.TryGetValue(r.CityBCode, out var cb))
                 continue;
 
-            var p1 = ToScreen(ca);
-            var p2 = ToScreen(cb);
-            if (r.ParallelIndex == 2)
-            {
-                p1 = new PointF(p1.X + 5, p1.Y + 4);
-                p2 = new PointF(p2.X + 5, p2.Y + 4);
-            }
+            bool hasTwin = doublePairs.Contains(GetRoutePairKey(r));
+            var (p1, p2, mid) = GetRouteSegment(r, ca, cb, hasTwin, vp);
 
             string colorKey = string.IsNullOrEmpty(r.ColorCode) ? "GRAY" : r.ColorCode;
-            var lineColor = Palette.GetValueOrDefault(colorKey, Color.Gray);
+            var baseColor = Palette.GetValueOrDefault(colorKey, Color.Gray);
             bool isSelected = r.RouteCode == _selectedRouteCode;
             bool isOwned = routeOwners.TryGetValue(r.RouteCode, out var ownerId) && !string.IsNullOrEmpty(ownerId);
+            var ownerColor = isOwned && ownerId != null && playerColors.TryGetValue(ownerId, out var pc) ? pc : Color.DarkRed;
 
-            using var pen = new Pen(isSelected ? Color.Gold : lineColor, isSelected ? 6f : (isOwned ? 5.5f : 3f));
-            if (!isOwned) pen.DashStyle = DashStyle.Dash;
-            g.DrawLine(pen, p1, p2);
+            if (isSelected)
+            {
+                using var glowPen = new Pen(Color.Gold, 10f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLine(glowPen, p1, p2);
+            }
 
-            var mid = new PointF((p1.X + p2.X) / 2f, (p1.Y + p2.Y) / 2f);
-            using var badgeBrush = new SolidBrush(isOwned ? Color.DarkRed : Color.FromArgb(245, 240, 228));
+            int segs = Math.Max(1, (int)r.RouteLength);
+            float dx = p2.X - p1.X;
+            float dy = p2.Y - p1.Y;
+            float totalLen = MathF.Sqrt(dx * dx + dy * dy);
+            float gap = Math.Min(4f, totalLen / (segs * 4f));
+
+            using var segPen = new Pen(isOwned ? ownerColor : baseColor, isOwned ? 6.5f : 5f)
+            {
+                StartCap = LineCap.Flat,
+                EndCap = LineCap.Flat
+            };
+            using var borderPen = new Pen(Color.FromArgb(65, 50, 40), isOwned ? 8.2f : 6.6f);
+
+            for (int i = 0; i < segs; i++)
+            {
+                float t0 = (float)i / segs;
+                float t1 = (float)(i + 1) / segs;
+                float padT = totalLen > 1f ? (gap * 0.5f) / totalLen : 0f;
+                if (t1 - t0 > padT * 2.2f)
+                {
+                    t0 += padT;
+                    t1 -= padT;
+                }
+                var a = new PointF(p1.X + dx * t0, p1.Y + dy * t0);
+                var b = new PointF(p1.X + dx * t1, p1.Y + dy * t1);
+                g.DrawLine(borderPen, a, b);
+                g.DrawLine(segPen, a, b);
+            }
+
+            using var badgeBrush = new SolidBrush(isOwned ? ownerColor : Color.FromArgb(255, 252, 244));
             g.FillEllipse(badgeBrush, mid.X - 9, mid.Y - 9, 18, 18);
-            g.DrawEllipse(Pens.DimGray, mid.X - 9, mid.Y - 9, 18, 18);
-            using var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-            g.DrawString(r.RouteLength.ToString(), Font, isOwned ? Brushes.White : Brushes.Black, mid, sf);
+            g.DrawEllipse(isSelected ? Pens.DarkGoldenrod : Pens.DimGray, mid.X - 9, mid.Y - 9, 18, 18);
+            g.DrawString(r.RouteLength.ToString(), badgeFont, isOwned ? Brushes.White : Brushes.Black, mid, sfCenter);
         }
 
-        using var cityFont = new Font("Segoe UI", 8f, FontStyle.Bold);
+        // 2. Vẽ các thành phố & nhãn tên tránh đè đường ray
+        using var cityFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
+        using var labelBg = new SolidBrush(Color.FromArgb(228, 248, 242, 228));
+        using var labelBorder = new Pen(Color.FromArgb(140, 160, 145, 120), 1f);
+        using var cityTextBrush = new SolidBrush(Color.FromArgb(36, 28, 22));
+
         foreach (var c in _map.Cities)
         {
-            var pt = ToScreen(c);
-            g.FillEllipse(Brushes.DarkRed, pt.X - 5, pt.Y - 5, 10, 10);
-            g.DrawEllipse(Pens.White, pt.X - 5, pt.Y - 5, 10, 10);
-            g.DrawString(c.Name, cityFont, Brushes.Black, pt.X + 6, pt.Y - 6);
+            var pt = CityToScreen(c, vp);
+            g.FillEllipse(Brushes.DarkRed, pt.X - 5.5f, pt.Y - 5.5f, 11f, 11f);
+            g.DrawEllipse(Pens.White, pt.X - 5.5f, pt.Y - 5.5f, 11f, 11f);
+
+            var textSize = g.MeasureString(c.Name, cityFont);
+            var anchor = CityLabelAnchors.GetValueOrDefault(c.CityCode, LabelAnchor.Right);
+
+            float tx = pt.X + 8f;
+            float ty = pt.Y - textSize.Height / 2f;
+
+            switch (anchor)
+            {
+                case LabelAnchor.Left:
+                    tx = pt.X - textSize.Width - 8f;
+                    break;
+                case LabelAnchor.Top:
+                    tx = pt.X - textSize.Width / 2f;
+                    ty = pt.Y - textSize.Height - 7f;
+                    break;
+                case LabelAnchor.Bottom:
+                    tx = pt.X - textSize.Width / 2f;
+                    ty = pt.Y + 7f;
+                    break;
+                case LabelAnchor.TopLeft:
+                    tx = pt.X - textSize.Width - 5f;
+                    ty = pt.Y - textSize.Height - 4f;
+                    break;
+                case LabelAnchor.TopRight:
+                    tx = pt.X + 6f;
+                    ty = pt.Y - textSize.Height - 4f;
+                    break;
+                case LabelAnchor.BottomRight:
+                    tx = pt.X + 7f;
+                    ty = pt.Y + 5f;
+                    break;
+            }
+
+            tx = Math.Clamp(tx, 4f, Math.Max(4f, _mapCanvas.Width - textSize.Width - 4f));
+            ty = Math.Clamp(ty, 4f, Math.Max(4f, _mapCanvas.Height - textSize.Height - 4f));
+
+            var rect = new RectangleF(tx - 2f, ty, textSize.Width + 4f, textSize.Height);
+            g.FillRectangle(labelBg, rect);
+            g.DrawRectangle(labelBorder, rect.X, rect.Y, rect.Width, rect.Height);
+            g.DrawString(c.Name, cityFont, cityTextBrush, tx, ty);
         }
     }
 
     void OnMapMouseClick(object? sender, MouseEventArgs e)
     {
-        float scaleX = (_mapCanvas.Width - 80f) / 1000f;
-        float scaleY = (_mapCanvas.Height - 60f) / 1200f;
-        float scale = Math.Min(scaleX, scaleY);
-        float offX = (_mapCanvas.Width - 1000f * scale) / 2f;
-        float offY = (_mapCanvas.Height - 1200f * scale) / 2f;
-
+        var vp = GetMapViewport();
         var cityLookup = _map.Cities.ToDictionary(c => c.CityCode, c => c);
+        var doublePairs = BuildDoubleRoutePairs();
+
         Route? nearest = null;
-        double bestDist = 18.0;
+        double bestDist = 20.0;
 
         foreach (var r in _map.Routes)
         {
             if (!cityLookup.TryGetValue(r.CityACode, out var ca) || !cityLookup.TryGetValue(r.CityBCode, out var cb))
                 continue;
-            float mx = offX + ((ca.X + cb.X) / 2f) * scale + (r.ParallelIndex == 2 ? 5 : 0);
-            float my = offY + ((ca.Y + cb.Y) / 2f) * scale + (r.ParallelIndex == 2 ? 4 : 0);
-            double dx = e.X - mx;
-            double dy = e.Y - my;
-            double d = Math.Sqrt(dx * dx + dy * dy);
-            if (d < bestDist) { bestDist = d; nearest = r; }
+
+            bool hasTwin = doublePairs.Contains(GetRoutePairKey(r));
+            var (p1, p2, mid) = GetRouteSegment(r, ca, cb, hasTwin, vp);
+
+            double midDist = Math.Sqrt((e.X - mid.X) * (e.X - mid.X) + (e.Y - mid.Y) * (e.Y - mid.Y));
+            double d = Math.Min(DistanceToSegment(e.Location, p1, p2), midDist);
+            if (d < bestDist)
+            {
+                bestDist = d;
+                nearest = r;
+            }
         }
 
         if (nearest != null)
@@ -911,6 +1264,20 @@ public sealed partial class GameForm : Form
             _lblStatus.Text = $"Đã chọn tuyến {nearest.RouteCode}: {nearest.CityACode} ↔ {nearest.CityBCode} | Cần {nearest.RouteLength} thẻ {colName}.";
             _mapCanvas.Invalidate();
         }
+    }
+
+    static double DistanceToSegment(Point p, PointF a, PointF b)
+    {
+        float dx = b.X - a.X;
+        float dy = b.Y - a.Y;
+        float lenSq = dx * dx + dy * dy;
+        if (lenSq < 0.001f)
+            return Math.Sqrt((p.X - a.X) * (p.X - a.X) + (p.Y - a.Y) * (p.Y - a.Y));
+
+        float t = Math.Clamp(((p.X - a.X) * dx + (p.Y - a.Y) * dy) / lenSq, 0f, 1f);
+        float projX = a.X + t * dx;
+        float projY = a.Y + t * dy;
+        return Math.Sqrt((p.X - projX) * (p.X - projX) + (p.Y - projY) * (p.Y - projY));
     }
 
     void PromptSelectTickets(List<DestinationTicket> pending, bool isInitial, Action<List<string>> onConfirm)
@@ -974,6 +1341,11 @@ public sealed partial class GameForm : Form
     }
 
     private void GameForm_Load(object sender, EventArgs e)
+    {
+
+    }
+
+    private void GameForm_Load_1(object sender, EventArgs e)
     {
 
     }

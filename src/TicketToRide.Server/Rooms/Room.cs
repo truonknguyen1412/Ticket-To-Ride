@@ -4,7 +4,6 @@ using TicketToRide.Shared.Net;
 
 namespace TicketToRide.Server;
 
-/// <summary>Trạng thái nội bộ (Mục 3). Trên đường truyền chỉ có LOBBY, IN_GAME, ENDED.</summary>
 public enum RoomStatus { Lobby, InGame, Ended, Recovering, Closed }
 
 public sealed class Member
@@ -14,7 +13,6 @@ public sealed class Member
     public bool Ready { get; set; }
 }
 
-/// <summary>Giao diện kết nối tới GameLogic (do thành viên phụ trách luật chơi cài đặt).</summary>
 public interface IGameEngine
 {
     int StateVersion { get; }
@@ -26,17 +24,19 @@ public interface IGameEngine
         string playerId, Message msg, IReadOnlyList<Member> members);
 }
 
-/// <summary>Giao diện kết nối tới Persistence (lưu SQL Server cùng transaction với reqId - Mục 5.3).</summary>
 public interface IMatchPersistence
 {
     Task SaveMatchStepAsync(string roomCode, int stateVersion, string playerId, string? reqId, string cachedReply, object snapshot);
 }
 
+public sealed record ExternalMemberRemoval(string PlayerId, string? ReasonText = null) : RoomCommand;
+
 public sealed class Room
 {
-    const int InGameGraceSeconds = 60;       // Mục 1 & 6.1: chờ lượt / ân hạn trong trận 60s
-    const int RecoveryConfirmSeconds = 60;   // Mục 3 & 4: xác nhận khôi phục 60s
-    const int EndedRetentionSeconds = 600;   // Mục 3 & 7.2: giữ phòng ENDED 10 phút (600s)
+    const int InGameGraceSeconds = 60;
+    const int RecoveryConfirmSeconds = 60;
+    const int EndedRetentionSeconds = 600;
+    const int TurnTimeoutSeconds = Protocol.TurnSeconds;
 
     enum TimerKind { LobbyGrace, InGameGrace, RecoveryConfirm, EndedCleanup }
     readonly record struct ActiveTimer(int Seq, TimerKind Kind);
@@ -46,10 +46,11 @@ public sealed class Room
     readonly IGameEngine? _engine;
     readonly IMatchPersistence? _persistence;
     readonly SqlMatchPersistence? _sqlPersistence;
-    readonly bool _isMatchReadyCheck;
+    readonly bool _isMatchReadyCheck; // true = Ghép trận (Rank/Casual), false = Tạo phòng bạn bè
     readonly bool _isRankedMatch;
     readonly MatchmakingService? _matchmaking;
     readonly List<Member> _members = new();
+    readonly List<Session> _leftMatchSessions = new();
     readonly Dictionary<(string PlayerId, string ReqId), string> _processed = new();
     readonly Dictionary<string, Queue<string>> _processedOrder = new();
     readonly Dictionary<string, ActiveTimer> _timers = new();
@@ -60,6 +61,12 @@ public sealed class Room
     int _readyCheckRemaining;
     int _readyCheckSeq;
     bool _readyCheckStarted;
+    bool _readyCheckResolved;
+
+    // Bộ đếm thời gian lượt đi (60s)
+    int _turnTimerSeq;
+    string _trackedTurnPlayerId = "";
+    int _trackedStateVersion = -1;
 
     public Room(
         string code,
@@ -88,6 +95,8 @@ public sealed class Room
     public string Code { get; }
     public string HostId { get; private set; }
     public RoomStatus Status { get; private set; } = RoomStatus.Lobby;
+    public IReadOnlyList<Member> Members => _members;
+    public Member? GetMember(string playerId) => Find(playerId);
 
     public string WireRoomStatus => Status switch
     {
@@ -113,8 +122,6 @@ public sealed class Room
         }
     });
 
-    // ------------------------------------------------------------ Điều phối lệnh tuần tự
-
     async Task HandleAsync(RoomCommand cmd)
     {
         switch (cmd)
@@ -125,6 +132,40 @@ public sealed class Room
             case MemberLoggedOut o: await OnMemberLoggedOutAsync(o.PlayerId); break;
             case TimerFired t: await OnTimerFiredAsync(t); break;
             case RecoveryConfirm rc: await OnRecoveryConfirmAsync(rc); break;
+            case ExternalMemberRemoval rem: await OnExternalMemberRemovalAsync(rem); break;
+        }
+    }
+
+    async Task OnExternalMemberRemovalAsync(ExternalMemberRemoval rem)
+    {
+        var m = Find(rem.PlayerId);
+        if (m == null) return;
+
+        if (!string.IsNullOrWhiteSpace(rem.ReasonText))
+        {
+            m.Session.Conn?.Enqueue(Message.Create(
+                MessageTypes.Error,
+                new ErrorPayload(ErrorCodes.MatchBanned, rem.ReasonText)).ToJson());
+        }
+
+        if (_isMatchReadyCheck && Status == RoomStatus.Lobby)
+        {
+            await HandleReadyCheckPlayerExitedAsync(m, penalizeExited: true, reason: rem.ReasonText);
+            return;
+        }
+
+        if (Status is RoomStatus.Lobby or RoomStatus.Ended)
+        {
+            if (_sqlPersistence != null && Status == RoomStatus.Lobby)
+            {
+                try { await _sqlPersistence.SyncRoomPlayerAsync(_dbRoomId, Code, m.Session, "Left"); } catch { }
+            }
+            RemoveMember(m);
+            await AfterMemberRemovedAsync();
+        }
+        else if (Status is RoomStatus.InGame or RoomStatus.Recovering)
+        {
+            await TransitionMemberToLeftMatchAsync(m);
         }
     }
 
@@ -133,78 +174,47 @@ public sealed class Room
         var s = c.Session;
         var msg = c.Msg;
 
-        // Mục 5.3 Bước 1: Tra Processed theo (playerId, reqId)
         if (msg.ReqId != null && _processed.TryGetValue((s.PlayerId, msg.ReqId), out var cached))
         {
             s.Conn?.Enqueue(cached);
             return;
         }
 
-        // Mục 3: Đã gửi GAME_ENDED -> hành động mới nhận lỗi GAME_ENDED (trừ LEAVE_ROOM / SYNC_REQUEST)
-        if (Status == RoomStatus.Ended && msg.Type is not (MessageTypes.LeaveRoom or "SYNC_REQUEST"))
+        if (Status == RoomStatus.Ended && msg.Type is not (MessageTypes.LeaveRoom or MessageTypes.SyncRequest))
         {
-            SendError(s, msg, "GAME_ENDED", "Trận đấu đã kết thúc");
+            SendError(s, msg, ErrorCodes.GameEnded, "Trận đấu đã kết thúc");
             return;
         }
 
-        // Mục 3 & 4: Đang RECOVERING -> không nhận hành động làm đổi ván, chỉ nhận xác nhận khôi phục
-        if (Status == RoomStatus.Recovering && msg.Type is not ("RECOVERY_CONFIRM" or MessageTypes.LeaveRoom))
+        if (Status == RoomStatus.Recovering && msg.Type is not (MessageTypes.RecoveryConfirm or MessageTypes.LeaveRoom))
         {
-            SendError(s, msg, "RECOVERING", "Server đang khôi phục ván, vui lòng xác nhận tiếp tục");
+            SendError(s, msg, ErrorCodes.Recovering, "Server đang khôi phục ván, vui lòng xác nhận tiếp tục");
             return;
         }
 
         switch (msg.Type)
         {
-            case MessageTypes.CreateRoom:
-                await OnCreateRoomAsync(s, msg);
-                break;
-            case MessageTypes.JoinRoom:
-                await OnJoinAsync(s, msg);
-                break;
-            case MessageTypes.SetReady:
-                await OnSetReadyAsync(s, msg);
-                break;
-            case MessageTypes.StartGame:
-                await OnStartGameAsync(s, msg);
-                break;
-            case MessageTypes.LeaveRoom:
-                await OnLeaveAsync(s, msg);
-                break;
-            case "SYNC_REQUEST":
-                OnSyncRequest(s, msg);
-                break;
-            case "RECOVERY_CONFIRM":
-                await OnRecoveryConfirmAsync(new RecoveryConfirm(s.PlayerId, true), s, msg);
-                break;
-            default:
-                // Các hành động chơi trong trận (DRAW_CARD, CLAIM_ROUTE, KEEP_TICKETS...)
-                await OnGameActionAsync(s, msg);
-                break;
+            case MessageTypes.CreateRoom: await OnCreateRoomAsync(s, msg); break;
+            case MessageTypes.JoinRoom: await OnJoinAsync(s, msg); break;
+            case MessageTypes.SetReady: await OnSetReadyAsync(s, msg); break;
+            case MessageTypes.StartGame: await OnStartGameAsync(s, msg); break;
+            case MessageTypes.LeaveRoom: await OnLeaveAsync(s, msg); break;
+            case MessageTypes.SyncRequest: OnSyncRequest(s, msg); break;
+            case MessageTypes.RecoveryConfirm: await OnRecoveryConfirmAsync(new RecoveryConfirm(s.PlayerId, true), s, msg); break;
+            default: await OnGameActionAsync(s, msg); break;
         }
     }
 
-    // ------------------------------------------------------------ Phòng chờ (LOBBY) & ReadyCheck ghép trận
-
     async Task OnCreateRoomAsync(Session host, Message msg)
     {
-        if (host.Conn != null)
-            host.State = ConnState.Connected;
-
+        if (host.Conn != null) host.State = ConnState.Connected;
         var hostMember = Find(host.PlayerId);
-        if (hostMember != null)
-            hostMember.Ready = false;
+        if (hostMember != null) hostMember.Ready = false;
 
         if (_sqlPersistence != null)
         {
-            try
-            {
-                _dbRoomId = await _sqlPersistence.EnsureRoomCreatedAsync(Code, host, (byte)Protocol.MaxPlayers);
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"[Room {Code}] Lỗi lưu CreateRoom vào SQL Server: {ex.Message}");
-            }
+            try { _dbRoomId = await _sqlPersistence.EnsureRoomCreatedAsync(Code, host, (byte)Protocol.MaxPlayers); }
+            catch (Exception ex) { Console.Error.WriteLine($"[Room {Code}] Lỗi lưu CreateRoom: {ex.Message}"); }
         }
 
         SendAck(host, msg, new AckPayload(Code));
@@ -227,11 +237,8 @@ public sealed class Room
         if (_members.Any(m => string.Equals(m.Session.PlayerName, s.PlayerName, StringComparison.OrdinalIgnoreCase)))
         { SendError(s, msg, ErrorCodes.NameTaken, "Tên người chơi đã có trong phòng"); return; }
 
-        if (s.Conn != null)
-            s.State = ConnState.Connected;
-
-        var member = new Member(s) { Ready = false };
-        _members.Add(member);
+        if (s.Conn != null) s.State = ConnState.Connected;
+        _members.Add(new Member(s) { Ready = false });
         _manager.Bind(s, Code);
 
         if (_sqlPersistence != null)
@@ -241,10 +248,7 @@ public sealed class Room
                 _dbRoomId ??= await _sqlPersistence.EnsureRoomCreatedAsync(Code, _members[0].Session, (byte)Protocol.MaxPlayers);
                 await _sqlPersistence.SyncRoomPlayerAsync(_dbRoomId, Code, s, "Joined");
             }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"[Room {Code}] Lỗi lưu JoinRoom vào SQL Server: {ex.Message}");
-            }
+            catch (Exception ex) { Console.Error.WriteLine($"[Room {Code}] Lỗi lưu JoinRoom: {ex.Message}"); }
         }
 
         SendAck(s, msg, new AckPayload(Code));
@@ -266,7 +270,6 @@ public sealed class Room
         _readyCheckStarted = true;
         _readyCheckRemaining = Protocol.ReadyCheckSeconds;
         var seq = ++_readyCheckSeq;
-
         _ = Task.Run(async () =>
         {
             while (true)
@@ -277,15 +280,9 @@ public sealed class Room
         });
     }
 
-    void BroadcastReadyCheck()
-    {
-        var payload = new ReadyCheckUpdatedPayload(
-            Code,
-            _isRankedMatch,
-            Math.Max(0, _readyCheckRemaining),
-            BuildPlayersPublic());
-        Broadcast(Message.Create(MessageTypes.ReadyCheckUpdated, payload));
-    }
+    void BroadcastReadyCheck() =>
+        Broadcast(Message.Create(MessageTypes.ReadyCheckUpdated,
+            new ReadyCheckUpdatedPayload(Code, _isRankedMatch, Math.Max(0, _readyCheckRemaining), BuildPlayersPublic())));
 
     async Task OnSetReadyAsync(Session s, Message msg)
     {
@@ -295,7 +292,6 @@ public sealed class Room
 
         var p = msg.ReadPayload<SetReadyPayload>();
         if (p == null) { SendError(s, msg, ErrorCodes.BadPayload, "Thiếu trường ready"); return; }
-
         m.Ready = p.Ready;
 
         if (_isMatchReadyCheck)
@@ -304,18 +300,19 @@ public sealed class Room
                 _members.All(x => x.Ready && x.Session.State == ConnState.Connected))
             {
                 _readyCheckSeq++;
+                _readyCheckResolved = true;
                 _matchmaking?.ClearSavedElapsed(_members.Select(x => x.Session.PlayerId));
                 SendAck(s, msg, null);
                 await StartMatchInternalAsync();
                 return;
             }
-
             SendAck(s, msg, null);
             BroadcastReadyCheck();
             return;
         }
 
-        AckAndBroadcastRoom(s, msg, null);
+        SendAck(s, msg, null);
+        Broadcast(Message.Create(MessageTypes.RoomUpdated, BuildUpdate()));
     }
 
     async Task OnStartGameAsync(Session s, Message msg)
@@ -335,205 +332,287 @@ public sealed class Room
     async Task StartMatchInternalAsync()
     {
         Status = RoomStatus.InGame;
-        var snap = _engine?.CreateSnapshot();
+        _leftMatchSessions.Clear();
+        if (_engine is MatchGameEngine matchEngine)
+            matchEngine.EnsureInitialized(_members);
+
+        var fullSnap = _engine?.CreateSnapshot();
 
         if (_sqlPersistence != null)
         {
-            try
-            {
-                _dbMatchId = await _sqlPersistence.StartMatchAsync(_dbRoomId, Code, _members, snap);
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine($"[Room {Code}] Lỗi lưu StartGame vào SQL Server: {ex.Message}");
-            }
+            try { _dbMatchId = await _sqlPersistence.StartMatchAsync(_dbRoomId, Code, _members, fullSnap); }
+            catch (Exception ex) { Console.Error.WriteLine($"[Room {Code}] Lỗi lưu StartGame: {ex.Message}"); }
         }
 
+        ResetTurnTimerIfNeeded();
         Broadcast(Message.Create(MessageTypes.RoomUpdated, BuildUpdate()));
+        BroadcastPersonalizedSnapshots();
+    }
 
-        if (_engine != null && snap != null)
-            Broadcast(Message.Create("GAME_SNAPSHOT", snap));
+    void ResetTurnTimerIfNeeded()
+    {
+        if (Status != RoomStatus.InGame || _engine == null || _engine.IsSetupTicketsPhase)
+            return;
+
+        string curPlayer = _engine.CurrentTurnPlayerId;
+        int curVer = _engine.StateVersion;
+        if (curPlayer == _trackedTurnPlayerId && curVer == _trackedStateVersion)
+            return;
+
+        _trackedTurnPlayerId = curPlayer;
+        _trackedStateVersion = curVer;
+
+        var seq = ++_turnTimerSeq;
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(TurnTimeoutSeconds));
+            Inbox.Writer.TryWrite(new TimerFired(seq, "__TURN_TIMEOUT__"));
+        });
+    }
+
+    void PenalizeMemberForReadyCheck(Member member, string reason)
+    {
+        // Chỉ phạt khi đang ghép trận (Rank / Casual), không phạt phòng tạo tay
+        if (!_isMatchReadyCheck) return;
+
+        _matchmaking?.BanPlayer(member.Session.PlayerId, Protocol.MatchPenaltySeconds);
+        member.Session.Conn?.Enqueue(Message.Create(
+            MessageTypes.MatchPenalty,
+            new MatchPenaltyPayload(Protocol.MatchPenaltySeconds, reason)).ToJson());
+    }
+
+    void RequeueSurvivorsToMatchmaking(IEnumerable<Member> survivors)
+    {
+        foreach (var good in survivors)
+        {
+            if (good.Session.State == ConnState.LeftMatch) continue;
+            RemoveMember(good);
+            if (good.Session.Conn != null && good.Session.State == ConnState.Connected)
+            {
+                _matchmaking?.RequeueAfterReadyCheck(good.Session, _isRankedMatch);
+                good.Session.Conn.Enqueue(Message.Create(
+                    MessageTypes.MatchStatus,
+                    new MatchStatusPayload(_isRankedMatch, 1, Protocol.MinPlayers, 0)).ToJson());
+            }
+        }
+    }
+
+    async Task HandleReadyCheckPlayerExitedAsync(Member exitedMember, bool penalizeExited, string? reason = null)
+    {
+        if (Status != RoomStatus.Lobby || !_isMatchReadyCheck || _readyCheckResolved) return;
+        _readyCheckResolved = true;
+        _readyCheckSeq++;
+
+        if (penalizeExited)
+        {
+            PenalizeMemberForReadyCheck(
+                exitedMember,
+                reason ?? $"Bạn thoát/mất kết nối khi đang xác nhận sẵn sàng nên bị cấm ghép trận Rank/Thường trong {Protocol.MatchPenaltySeconds} giây.");
+        }
+
+        RemoveMember(exitedMember);
+
+        var survivors = _members
+            .Where(x => x.Session.Conn != null && x.Session.State == ConnState.Connected)
+            .ToList();
+
+        Console.WriteLine($"[Room {Code}] Hủy ReadyCheck (chưa bắt đầu ván) do {exitedMember.Session.PlayerName} thoát -> {survivors.Count} người còn lại tiếp tục ghép trận.");
+        RequeueSurvivorsToMatchmaking(survivors);
+        await CloseAsync("Cancelled");
     }
 
     async Task ResolveReadyCheckTimeoutAsync()
     {
-        if (Status != RoomStatus.Lobby || !_isMatchReadyCheck) return;
+        if (Status != RoomStatus.Lobby || !_isMatchReadyCheck || _readyCheckResolved) return;
 
         if (_members.Count >= Protocol.MinPlayers &&
             _members.All(x => x.Ready && x.Session.State == ConnState.Connected))
         {
+            _readyCheckResolved = true;
             _matchmaking?.ClearSavedElapsed(_members.Select(x => x.Session.PlayerId));
             await StartMatchInternalAsync();
             return;
         }
 
+        _readyCheckResolved = true;
         var readyMembers = _members.Where(x => x.Ready && x.Session.State != ConnState.LeftMatch).ToList();
         var notReadyMembers = _members.Where(x => !x.Ready && x.Session.State != ConnState.LeftMatch).ToList();
 
         foreach (var bad in notReadyMembers)
         {
-            _matchmaking?.BanPlayer(bad.Session.PlayerId, Protocol.MatchPenaltySeconds);
-            bad.Session.Conn?.Enqueue(Message.Create(
-                MessageTypes.MatchPenalty,
-                new MatchPenaltyPayload(
-                    Protocol.MatchPenaltySeconds,
-                    $"Bạn chưa sẵn sàng nên bị cấm ghép trận Rank/Thường trong {Protocol.MatchPenaltySeconds} giây.")).ToJson());
+            PenalizeMemberForReadyCheck(
+                bad,
+                $"Bạn chưa sẵn sàng nên bị cấm ghép trận Rank/Thường trong {Protocol.MatchPenaltySeconds} giây.");
             RemoveMember(bad);
         }
 
-        foreach (var good in readyMembers)
-        {
-            RemoveMember(good);
-            _matchmaking?.RequeueAfterReadyCheck(good.Session, _isRankedMatch);
-        }
-
-        await CloseAsync("Closed");
+        Console.WriteLine($"[Room {Code}] Hết giờ ReadyCheck (chưa bắt đầu ván) -> {readyMembers.Count} người tiếp tục ghép trận.");
+        RequeueSurvivorsToMatchmaking(readyMembers);
+        await CloseAsync("Cancelled");
     }
-
-    // ------------------------------------------------------------ Xử lý hành động chơi (Mục 5.3)
 
     async Task OnGameActionAsync(Session s, Message msg)
     {
         var m = Find(s.PlayerId);
         if (m == null) { SendError(s, msg, ErrorCodes.NotInRoom, "Bạn không ở trong phòng"); return; }
         if (Status != RoomStatus.InGame) { SendError(s, msg, ErrorCodes.UnknownType, $"Phòng không xử lý thông điệp {msg.Type}"); return; }
+        if (s.State != ConnState.Connected) { SendError(s, msg, "INVALID_STATE", "Trạng thái kết nối hiện tại không thể thực hiện hành động"); return; }
+        if (_engine == null) { SendError(s, msg, ErrorCodes.InternalError, "GameEngine chưa được gắn vào phòng"); return; }
 
-        // Mục 4: Chỉ trạng thái CONNECTED mới được gửi hành động chơi
-        if (s.State != ConnState.Connected)
-        {
-            SendError(s, msg, "INVALID_STATE", "Trạng thái kết nối hiện tại không thể thực hiện hành động");
-            return;
-        }
-
-        if (_engine == null)
-        {
-            SendError(s, msg, ErrorCodes.InternalError, "GameEngine chưa được gắn vào phòng");
-            return;
-        }
-
-        // Bước 2 & 3: Kiểm tra luật & tính trạng thái mới trên bản nháp
         var (ok, errCode, errText, stateDelta, gameEnded) = _engine.ApplyAction(s.PlayerId, msg, _members);
-        if (!ok)
-        {
-            SendError(s, msg, errCode, errText);
-            return;
-        }
+        if (!ok) { SendError(s, msg, errCode, errText); return; }
 
         var ackReply = Message.Create(MessageTypes.Ack, null, msg.ReqId).ToJson();
         var nextSnapshot = _engine.CreateSnapshot();
 
-        // Bước 4: Ghi SQL Server trong một transaction cùng với reqId
         if (_sqlPersistence != null && _dbMatchId != null)
         {
             await _sqlPersistence.SaveMatchStepWithMatchIdAsync(
-                _dbMatchId,
-                s.DbAccountId,
-                msg.Type,
-                _engine.StateVersion,
-                msg.ReqId,
-                true,
-                ackReply,
-                nextSnapshot);
+                _dbMatchId, s.DbAccountId, msg.Type, _engine.StateVersion, msg.ReqId, true, ackReply, nextSnapshot);
         }
         else if (_persistence != null)
         {
             await _persistence.SaveMatchStepAsync(Code, _engine.StateVersion, s.PlayerId, msg.ReqId, ackReply, nextSnapshot);
         }
 
-        // Bước 5: Commit xong mới lưu cache reqId, gửi ACK và phát STATE_UPDATE
         if (msg.ReqId != null) Remember(s.PlayerId, msg.ReqId, ackReply);
         s.Conn?.Enqueue(ackReply);
 
         if (stateDelta != null)
-            Broadcast(Message.Create("STATE_UPDATE", stateDelta));
+            Broadcast(Message.Create(MessageTypes.StateUpdate, stateDelta));
+
+        if (!gameEnded)
+            ResetTurnTimerIfNeeded();
+
+        BroadcastPersonalizedSnapshots();
 
         if (gameEnded)
-            await TransitionToEndedAsync();
+            await TransitionToEndedAsync(byForfeit: false);
     }
 
     void OnSyncRequest(Session s, Message msg)
     {
-        if (Find(s.PlayerId) == null) { SendError(s, msg, ErrorCodes.NotInRoom, "Bạn không ở trong phòng"); return; }
-        if (_engine != null)
-            s.Conn?.Enqueue(Message.Create("GAME_SNAPSHOT", _engine.CreateSnapshot(), msg.ReqId).ToJson());
+        if (s.State == ConnState.LeftMatch || Find(s.PlayerId) == null)
+        {
+            SendError(s, msg, ErrorCodes.NotInRoom, "Bạn đã rời trận hoặc không còn ở trong phòng");
+            return;
+        }
+        if (_engine is MatchGameEngine matchEngine)
+            s.Conn?.Enqueue(Message.Create(MessageTypes.GameSnapshot, matchEngine.CreateSnapshotFor(s.PlayerId), msg.ReqId).ToJson());
+        else if (_engine != null)
+            s.Conn?.Enqueue(Message.Create(MessageTypes.GameSnapshot, _engine.CreateSnapshot(), msg.ReqId).ToJson());
         else
             s.Conn?.Enqueue(Message.Create(MessageTypes.RoomUpdated, BuildUpdate(), msg.ReqId).ToJson());
     }
 
-    // ------------------------------------------------------------ Rời phòng & LEFT_MATCH (Mục 6)
+    void BroadcastPersonalizedSnapshots()
+    {
+        if (_engine == null) return;
+        foreach (var mem in _members)
+        {
+            if (mem.Session.Conn == null || mem.Session.State == ConnState.LeftMatch) continue;
+            var snap = _engine is MatchGameEngine matchEngine
+                ? matchEngine.CreateSnapshotFor(mem.Session.PlayerId)
+                : _engine.CreateSnapshot();
+            mem.Session.Conn.Enqueue(Message.Create(MessageTypes.GameSnapshot, snap).ToJson());
+        }
+    }
 
     async Task OnLeaveAsync(Session s, Message msg)
     {
         var m = Find(s.PlayerId);
         if (m == null) { SendError(s, msg, ErrorCodes.NotInRoom, "Bạn không ở trong phòng"); return; }
 
-        // Mục 6.1: Rời khi đang LOBBY hoặc ENDED -> gỡ khỏi phòng
+        if (_isMatchReadyCheck && Status == RoomStatus.Lobby)
+        {
+            SendError(s, msg, ErrorCodes.RoomInGame, "Đã ghép trận xong, không thể rời phòng khi đang xác nhận sẵn sàng.");
+            BroadcastReadyCheck();
+            return;
+        }
+
         if (Status is RoomStatus.Lobby or RoomStatus.Ended)
         {
             if (_sqlPersistence != null && Status == RoomStatus.Lobby)
             {
-                try { await _sqlPersistence.SyncRoomPlayerAsync(_dbRoomId, Code, s, "Left"); }
-                catch { }
+                try { await _sqlPersistence.SyncRoomPlayerAsync(_dbRoomId, Code, s, "Left"); } catch { }
             }
-
             RemoveMember(m);
             SendAck(s, msg, null);
             await AfterMemberRemovedAsync();
             return;
         }
 
-        // Mục 6 & 6.1: Gửi LEAVE_ROOM khi đang IN_GAME / RECOVERING -> chuyển thành LEFT_MATCH
         SendAck(s, msg, null);
         await TransitionMemberToLeftMatchAsync(m);
     }
 
-    /// <summary>Thứ tự 4 bước chuẩn khi chuyển sang LEFT_MATCH (Mục 6 & 6.2).</summary>
     async Task TransitionMemberToLeftMatchAsync(Member m)
     {
         var s = m.Session;
-        if (s.State == ConnState.LeftMatch) return;
+        if (s.State == ConnState.LeftMatch && Find(s.PlayerId) == null) return;
 
-        // 1. Đặt trạng thái LEFT_MATCH và thu hồi resumeToken
         _timers.Remove(s.PlayerId);
         s.State = ConnState.LeftMatch;
+        s.RoomCode = null;
+        _members.Remove(m);
+        if (!_leftMatchSessions.Any(x => x.PlayerId == s.PlayerId))
+            _leftMatchSessions.Add(s);
+
         _manager.Unbind(s);
         _sessions.Remove(s, $"rời trận tại phòng {Code} (LEFT_MATCH)");
 
         if (_sqlPersistence != null)
         {
-            try { await _sqlPersistence.SyncRoomPlayerAsync(_dbRoomId, Code, s, "Left"); }
-            catch { }
+            try { await _sqlPersistence.SyncRoomPlayerAsync(_dbRoomId, Code, s, "Left"); } catch { }
         }
 
-        // 2. Nếu đang là lượt của người đó, chuyển turn ngay cho người kế tiếp chưa LEFT_MATCH
+        // Nếu chỉ còn 1 người chơi chưa LeftMatch trong trận thì kết thúc ván và xử thắng cho người còn lại
+        var remainingActive = _members.Where(x => x.Session.State != ConnState.LeftMatch).ToList();
+        if (remainingActive.Count == 1)
+        {
+            Console.WriteLine($"[Room {Code}] Chỉ còn 1 người chơi ({remainingActive[0].Session.PlayerName}) chưa LeftMatch -> kết thúc ván và xử thắng.");
+            await TransitionToEndedAsync(byForfeit: true);
+            return;
+        }
+
         bool turnChanged = false;
         if (_engine != null && !_engine.IsSetupTicketsPhase && _engine.CurrentTurnPlayerId == s.PlayerId)
         {
             _engine.AdvanceTurnSkippingLeftMatch(_members);
+            ResetTurnTimerIfNeeded();
             turnChanged = true;
         }
 
-        // 3. Phát sự kiện PLAYER_CONNECTION với status = 'LEFT_MATCH', kèm STATE_UPDATE chuyển lượt
-        BroadcastConnection(s);
-        if (turnChanged && _engine != null)
-            Broadcast(Message.Create("STATE_UPDATE", _engine.CreateSnapshot()));
-
-        // Nếu tất cả người chơi đều đã LEFT_MATCH thì đóng phòng
-        if (_members.All(x => x.Session.State == ConnState.LeftMatch))
+        if (_members.Count == 0)
+        {
             await CloseAsync("Abandoned");
-    }
+            return;
+        }
 
-    // ------------------------------------------------------------ Mất kết nối / Nối lại / Khôi phục (Mục 3, 4, 6.1)
+        if (_members.All(x => x.Session.PlayerId != HostId))
+        {
+            var next = _members.FirstOrDefault(x => x.Session.State == ConnState.Connected) ?? _members[0];
+            HostId = next.Session.PlayerId;
+        }
+
+        BroadcastConnection(s);
+        Broadcast(Message.Create(MessageTypes.RoomUpdated, BuildUpdate()));
+        if (turnChanged) BroadcastPersonalizedSnapshots();
+    }
 
     async Task OnConnectionLostAsync(string playerId)
     {
         var m = Find(playerId);
         if (m == null) return;
         var s = m.Session;
-        if (s.Conn != null) return;
-        if (s.State == ConnState.LeftMatch) return;
+        if (s.Conn != null || s.State == ConnState.LeftMatch) return;
 
-        // Mục 6.1: Mất kết nối khi ENDED -> gỡ khỏi danh sách theo dõi
+        if (_isMatchReadyCheck && Status == RoomStatus.Lobby)
+        {
+            await HandleReadyCheckPlayerExitedAsync(m, penalizeExited: true);
+            return;
+        }
+
         if (Status == RoomStatus.Ended)
         {
             RemoveMember(m);
@@ -543,29 +622,23 @@ public sealed class Room
         }
 
         s.State = ConnState.Disconnected;
-
         if (Status == RoomStatus.Lobby)
-        {
             StartPlayerTimer(playerId, TimerKind.LobbyGrace, Protocol.LobbyGraceSeconds);
-        }
         else if (Status == RoomStatus.InGame)
-        {
-            // Mục 6.1: Mất kết nối trong IN_GAME -> DISCONNECTED, chạy đồng hồ ân hạn 60s
             StartPlayerTimer(playerId, TimerKind.InGameGrace, InGameGraceSeconds);
-        }
 
         BroadcastConnection(s);
+        if (Status == RoomStatus.Lobby)
+            Broadcast(Message.Create(MessageTypes.RoomUpdated, BuildUpdate()));
     }
 
     void OnConnectionRestored(string playerId)
     {
         var m = Find(playerId);
-        if (m == null) return;
+        if (m == null || m.Session.State == ConnState.LeftMatch) return;
+
         var s = m.Session;
-        if (s.State == ConnState.LeftMatch) return;
-
         _timers.Remove(playerId);
-
         if (Status == RoomStatus.Recovering)
         {
             s.State = ConnState.AwaitingConfirm;
@@ -575,17 +648,13 @@ public sealed class Room
         }
 
         s.State = ConnState.Connected;
-
-        if (Status == RoomStatus.Lobby || _engine == null)
-            s.Conn?.Enqueue(Message.Create(MessageTypes.RoomUpdated, BuildUpdate()).ToJson());
-        else
-            s.Conn?.Enqueue(Message.Create("GAME_SNAPSHOT", _engine.CreateSnapshot()).ToJson());
-
-        BroadcastConnection(s);
+        SendCurrentStateTo(s);
     }
 
     public void SendCurrentStateTo(Session s)
     {
+        if (s.State == ConnState.LeftMatch) return;
+
         var m = Find(s.PlayerId);
         if (m == null || m.Session.State == ConnState.LeftMatch) return;
 
@@ -594,8 +663,10 @@ public sealed class Room
 
         if (Status == RoomStatus.Lobby || _engine == null)
             s.Conn?.Enqueue(Message.Create(MessageTypes.RoomUpdated, BuildUpdate()).ToJson());
+        else if (_engine is MatchGameEngine matchEngine)
+            s.Conn?.Enqueue(Message.Create(MessageTypes.GameSnapshot, matchEngine.CreateSnapshotFor(s.PlayerId)).ToJson());
         else
-            s.Conn?.Enqueue(Message.Create("GAME_SNAPSHOT", _engine.CreateSnapshot()).ToJson());
+            s.Conn?.Enqueue(Message.Create(MessageTypes.GameSnapshot, _engine.CreateSnapshot()).ToJson());
 
         BroadcastConnection(s);
     }
@@ -604,8 +675,14 @@ public sealed class Room
     {
         var m = Find(playerId);
         if (m == null) return;
-
         _timers.Remove(playerId);
+
+        if (_isMatchReadyCheck && Status == RoomStatus.Lobby)
+        {
+            await HandleReadyCheckPlayerExitedAsync(m, penalizeExited: true);
+            return;
+        }
+
         if (Status is RoomStatus.Lobby or RoomStatus.Ended)
         {
             RemoveMember(m);
@@ -617,10 +694,10 @@ public sealed class Room
         }
     }
 
-    /// <summary>Kích hoạt trạng thái RECOVERING sau khi server khởi động lại từ SQL Server (Mục 3 & 4).</summary>
     public void EnterRecoveryMode()
     {
         Status = RoomStatus.Recovering;
+        _turnTimerSeq++;
         foreach (var m in _members)
         {
             if (m.Session.State == ConnState.LeftMatch) continue;
@@ -648,32 +725,125 @@ public sealed class Room
             BroadcastConnection(m.Session);
         }
 
-        // Khi không còn ai ở trạng thái AwaitingConfirm -> quay lại IN_GAME
         if (_members.All(x => x.Session.State != ConnState.AwaitingConfirm))
         {
             Status = RoomStatus.InGame;
+            _trackedStateVersion = -1;
+            ResetTurnTimerIfNeeded();
             Broadcast(Message.Create(MessageTypes.RoomUpdated, BuildUpdate()));
-            if (_engine != null)
-                Broadcast(Message.Create("GAME_SNAPSHOT", _engine.CreateSnapshot()));
+            BroadcastPersonalizedSnapshots();
         }
     }
 
-    async Task TransitionToEndedAsync()
+    async Task TransitionToEndedAsync(bool byForfeit = false)
     {
         if (Status == RoomStatus.Ended) return;
         Status = RoomStatus.Ended;
         _timers.Clear();
+        _turnTimerSeq++;
 
-        if (_sqlPersistence != null)
+        var activeMembers = _members.ToList();
+
+        // Chỉ tính thưởng/phạt Rank & Uy tín ở chế độ Ghép trận (_isMatchReadyCheck == true)
+        // Phòng tạo tay chơi với bạn bè (_isMatchReadyCheck == false) không bị phạt khi rời trận
+        if (_sqlPersistence != null && _dbMatchId != null)
         {
-            try { await _sqlPersistence.CompleteMatchAsync(_dbMatchId, _dbRoomId, Code, "Completed", "Closed"); }
+            if (byForfeit)
+            {
+                try
+                {
+                    bool applyPenaltyOrRank = _isMatchReadyCheck;
+                    int rankWin = (applyPenaltyOrRank && _isRankedMatch) ? 20 : 0;
+                    int rankLose = (applyPenaltyOrRank && _isRankedMatch) ? -15 : 0;
+                    int repWin = applyPenaltyOrRank ? 2 : 0;
+                    int repLose = applyPenaltyOrRank ? -10 : 0;
+
+                    int place = 1;
+                    foreach (var winner in activeMembers)
+                    {
+                        if (winner.Session.DbAccountId is Guid accId)
+                        {
+                            await _sqlPersistence.SaveMatchResultAsync(
+                                _dbMatchId.Value,
+                                accId,
+                                place,
+                                finalScore: 10,
+                                completedTickets: 0,
+                                routeScore: 0,
+                                longestRouteBonus: 0,
+                                rankPointsChange: place == 1 ? rankWin : 0,
+                                reputationChange: place == 1 ? repWin : 0);
+                        }
+                        place++;
+                    }
+
+                    foreach (var quitter in _leftMatchSessions)
+                    {
+                        if (quitter.DbAccountId is Guid accId)
+                        {
+                            await _sqlPersistence.SaveMatchResultAsync(
+                                _dbMatchId.Value,
+                                accId,
+                                place,
+                                finalScore: 0,
+                                completedTickets: 0,
+                                routeScore: 0,
+                                longestRouteBonus: 0,
+                                rankPointsChange: rankLose,
+                                reputationChange: repLose);
+                        }
+                        place++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[Room {Code}] Lỗi lưu MatchResults khi đối thủ rời trận: {ex.Message}");
+                }
+            }
+
+            try
+            {
+                await _sqlPersistence.CompleteMatchAsync(_dbMatchId, _dbRoomId, Code, "Completed", "Closed");
+            }
             catch { }
         }
 
-        Broadcast(Message.Create("GAME_ENDED", _engine?.CreateSnapshot()));
+        object? endedPayload;
+        if (byForfeit)
+        {
+            var forfeitResults = new List<object>();
+            int p = 1;
+            foreach (var w in activeMembers)
+                forfeitResults.Add(new { place = p++, playerId = w.Session.PlayerId, name = w.Session.PlayerName, total = 10, forfeited = false });
+            foreach (var q in _leftMatchSessions)
+                forfeitResults.Add(new { place = p++, playerId = q.PlayerId, name = q.PlayerName, total = 0, forfeited = true });
+
+            endedPayload = new
+            {
+                results = forfeitResults,
+                snapshot = _engine is MatchGameEngine me ? me.CreateSnapshotFor(null) : _engine?.CreateSnapshot()
+            };
+        }
+        else
+        {
+            endedPayload = _engine is MatchGameEngine matchEngine
+                ? new { results = matchEngine.GetFinalResults(), snapshot = matchEngine.CreateSnapshotFor(null) }
+                : _engine?.CreateSnapshot();
+        }
+
+        Broadcast(Message.Create(MessageTypes.GameEnded, endedPayload));
         Broadcast(Message.Create(MessageTypes.RoomUpdated, BuildUpdate()));
 
-        // Mục 3 & 7.2: Giữ phòng ENDED tối đa 10 phút (600s) trước khi CLOSED
+        // Giải phóng phòng khỏi phiên người chơi ngay sau khi trận kết thúc để có thể tìm trận mới
+        foreach (var mem in _members.ToList())
+        {
+            mem.Session.RoomCode = null;
+            _manager.Unbind(mem.Session);
+            if (mem.Session.Conn != null && mem.Session.State != ConnState.LeftMatch)
+                mem.Session.State = ConnState.Connected;
+        }
+        _members.Clear();
+
         var seq = ++_endedTimerSeq;
         _ = Task.Run(async () =>
         {
@@ -684,18 +854,23 @@ public sealed class Room
 
     async Task OnTimerFiredAsync(TimerFired t)
     {
+        if (t.PlayerId == "__TURN_TIMEOUT__")
+        {
+            if (Status == RoomStatus.InGame && t.Seq == _turnTimerSeq && _engine != null && !_engine.IsSetupTicketsPhase)
+            {
+                _engine.AdvanceTurnSkippingLeftMatch(_members);
+                ResetTurnTimerIfNeeded();
+                BroadcastPersonalizedSnapshots();
+            }
+            return;
+        }
+
         if (t.PlayerId == "__READY_CHECK__")
         {
-            if (Status != RoomStatus.Lobby || !_isMatchReadyCheck || t.Seq != _readyCheckSeq) return;
+            if (Status != RoomStatus.Lobby || !_isMatchReadyCheck || _readyCheckResolved || t.Seq != _readyCheckSeq) return;
             _readyCheckRemaining--;
-            if (_readyCheckRemaining > 0)
-            {
-                BroadcastReadyCheck();
-            }
-            else
-            {
-                await ResolveReadyCheckTimeoutAsync();
-            }
+            if (_readyCheckRemaining > 0) BroadcastReadyCheck();
+            else await ResolveReadyCheckTimeoutAsync();
             return;
         }
 
@@ -722,18 +897,18 @@ public sealed class Room
                 break;
 
             case TimerKind.InGameGrace:
-                // Mục 6.1: Hết ân hạn 60s trong trận -> chuyển LEFT_MATCH, thu hồi token & chuyển lượt
                 if (s.State != ConnState.Disconnected) return;
                 await TransitionMemberToLeftMatchAsync(m);
                 break;
 
             case TimerKind.RecoveryConfirm:
-                // Mục 3: Hết 60s xác nhận khôi phục -> loại người không xác nhận (LEFT_MATCH) và quay về IN_GAME
                 if (s.State != ConnState.AwaitingConfirm) return;
                 await TransitionMemberToLeftMatchAsync(m);
                 if (Status == RoomStatus.Recovering && _members.All(x => x.Session.State != ConnState.AwaitingConfirm))
                 {
                     Status = RoomStatus.InGame;
+                    _trackedStateVersion = -1;
+                    ResetTurnTimerIfNeeded();
                     Broadcast(Message.Create(MessageTypes.RoomUpdated, BuildUpdate()));
                 }
                 break;
@@ -751,8 +926,6 @@ public sealed class Room
         });
     }
 
-    // ------------------------------------------------------------ Quản lý thành viên & Gửi gói tin
-
     Member? Find(string playerId) => _members.FirstOrDefault(m => m.Session.PlayerId == playerId);
 
     void RemoveMember(Member m)
@@ -767,12 +940,13 @@ public sealed class Room
     async Task AfterMemberRemovedAsync()
     {
         if (_members.Count == 0) { await CloseAsync("Closed"); return; }
-
         if (_members.All(m => m.Session.PlayerId != HostId))
         {
             var next = _members.FirstOrDefault(m => m.Session.State == ConnState.Connected) ?? _members[0];
             HostId = next.Session.PlayerId;
         }
+        if (_isMatchReadyCheck && Status == RoomStatus.Lobby)
+            BroadcastReadyCheck();
         Broadcast(Message.Create(MessageTypes.RoomUpdated, BuildUpdate()));
     }
 
@@ -781,15 +955,13 @@ public sealed class Room
         if (Status == RoomStatus.Closed) return;
         Status = RoomStatus.Closed;
         _readyCheckSeq++;
+        _turnTimerSeq++;
 
-        if (_sqlPersistence != null && (_dbMatchId != null || _dbRoomId != null))
+        if (_sqlPersistence != null && _dbMatchId != null)
         {
             try
             {
-                var effectiveMatchStatus = _dbMatchId != null
-                    ? (matchStatus == "Abandoned" ? "Abandoned" : "Completed")
-                    : "Completed";
-                await _sqlPersistence.CompleteMatchAsync(_dbMatchId, _dbRoomId, Code, effectiveMatchStatus, "Closed");
+                await _sqlPersistence.CompleteMatchAsync(_dbMatchId, _dbRoomId, Code, matchStatus, "Closed");
             }
             catch { }
         }
@@ -819,7 +991,7 @@ public sealed class Room
         {
             RoomStatus.Lobby => WireStatus.Lobby,
             RoomStatus.Ended or RoomStatus.Closed => WireStatus.Ended,
-            _ => WireStatus.InGame, // IN_GAME và RECOVERING trên đường truyền là IN_GAME (Mục 1 & 3)
+            _ => WireStatus.InGame,
         },
         HostId,
         BuildPlayersPublic());
@@ -828,7 +1000,7 @@ public sealed class Room
     {
         ConnState.Connected => WireStatus.Connected,
         ConnState.LeftMatch => WireStatus.LeftMatch,
-        _ => WireStatus.Disconnected, // DISCONNECTED và AWAITING_CONFIRM đều map ra wire status chuẩn
+        _ => WireStatus.Disconnected,
     };
 
     void Broadcast(Message m)
@@ -838,14 +1010,7 @@ public sealed class Room
     }
 
     void BroadcastConnection(Session s) =>
-        Broadcast(Message.Create(MessageTypes.PlayerConnection,
-            new PlayerConnectionPayload(s.PlayerId, ConnStatus(s.State))));
-
-    void AckAndBroadcastRoom(Session s, Message req, object? ackPayload)
-    {
-        SendAck(s, req, ackPayload);
-        Broadcast(Message.Create(MessageTypes.RoomUpdated, BuildUpdate()));
-    }
+        Broadcast(Message.Create(MessageTypes.PlayerConnection, new PlayerConnectionPayload(s.PlayerId, ConnStatus(s.State))));
 
     void SendAck(Session s, Message req, object? payload)
     {

@@ -36,7 +36,7 @@
             AutoScaleMode = AutoScaleMode.Font;
             ClientSize = new Size(800, 450);
             Name = "GameForm";
-            Text = "GameForm";
+            
             ResumeLayout(false);
         }
 
