@@ -1,6 +1,6 @@
 namespace TicketToRide.Shared.Net;
 
-public record HelloPayload(string? PlayerName, string? ResumeToken, string? MapVersion); // TODO: kiểm tra mapVersion khi có map.json
+public record HelloPayload(string? PlayerName, string? ResumeToken, string? MapVersion);
 public record WelcomePayload(
     string PlayerId,
     string ResumeToken,
@@ -9,10 +9,12 @@ public record WelcomePayload(
     int? ExpiresInSeconds = null,
     string? ActiveRoomCode = null,
     string? ActiveRoomStatus = null);
+
 public record AuthLoginPayload(string? IdToken);
 public record AuthRegisterPayload(string? IdToken, string? Username);
 public record AuthForgotPayload(string? Email);
 public record AuthAckPayload(string Message);
+
 public record JoinRoomPayload(string? RoomCode);
 public record SetReadyPayload(bool Ready);
 public record AckPayload(string? RoomCode);
@@ -27,8 +29,20 @@ public record MatchPenaltyPayload(int RemainingSeconds, string Message);
 public record PlayerPublic(string PlayerId, string Name, string Status, bool Ready, bool IsHost);
 public record RoomUpdatedPayload(string RoomCode, string Status, string HostId, List<PlayerPublic> Players);
 public record PlayerConnectionPayload(string PlayerId, string Status);
-// Thông tin thống kê tài khoản trả về khi Client mở hồ sơ.
+
+public record MatchHistoryItemPayload(
+    int Placement,
+    int FinalScore,
+    int RankPointsChange,
+    string Mode,
+    DateTime? EndedAtUtc);
+
 public record ProfileStatsPayload(
     int RankPoints,
-    int Reputation
-);
+    int Reputation,
+    List<MatchHistoryItemPayload>? History = null);
+
+public record DrawCardPayload(string Source, int? Index = null); // "DECK" | "FACE_UP"
+public record ClaimRoutePayload(string RouteCode, List<Guid> CardIds);
+public record KeepTicketsPayload(List<string> TicketCodes);
+public record SyncRequestPayload(long StateVersion);

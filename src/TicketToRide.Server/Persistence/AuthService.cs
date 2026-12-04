@@ -17,6 +17,7 @@ public sealed class AuthService
     const string TagLogin = "DANG NHAP";
     const string TagForgot = "QUEN MK";
     const string TagLogout = "DANG XUAT";
+    const string TagProfile = "HO SO";
 
     readonly SessionManager _sessions;
     readonly RoomManager _rooms;
@@ -141,7 +142,7 @@ public sealed class AuthService
         var r = await _idp.SendPasswordResetAsync(addr, CancellationToken.None);
         if (!r.Ok)
         {
-            _forgotAt.TryRemove(key, out _);       // gửi lỗi thì không bắt người dùng chờ
+            _forgotAt.TryRemove(key, out _);
             Fail(conn, msg, TagForgot, r.Code, r.Message, countFailure: r.Code != ErrorCodes.AuthUnavailable);
             return;
         }
@@ -165,91 +166,52 @@ public sealed class AuthService
             room.Inbox.Writer.TryWrite(new MemberLoggedOut(session.PlayerId));
         }
 
-        _sessions.Remove(session, "người chơi đăng xuất");     // token chết ngay, resumeToken không dùng lại được
+        _sessions.Remove(session, "người chơi đăng xuất");
         session.Conn = null;
-        conn.Session = null;                                    // kết nối quay về trạng thái chưa đăng nhập
+        conn.Session = null;
 
         conn.Enqueue(Message.Create(MessageTypes.Ack, new AuthAckPayload("Đã đăng xuất, token đã bị thu hồi"), msg.ReqId).ToJson());
         _log.Ok(TagLogout, $"Đăng xuất thành công: \"{session.PlayerName}\". Số phiên còn lại: {_sessions.Count}");
     }
-    // ------------------------------------------------------------ hồ sơ người chơi
 
-    /// <summary>
-    /// Đọc điểm Rank và Uy tín của tài khoản đang đăng nhập.
-    /// </summary>
-    public async Task OnGetProfileAsync(
-        Connection conn,
-        Session session,
-        Message msg)
+    // ------------------------------------------------------------ hồ sơ cá nhân + lịch sử đấu
+
+    public async Task OnGetProfileAsync(Connection conn, Session session, Message msg)
     {
-        // Kiểm tra phiên có gắn với tài khoản trong database hay không.
-        if (session.DbAccountId == null)
+        if (string.IsNullOrWhiteSpace(session.AccountId))
         {
-            conn.Enqueue(Message.Create(
-                MessageTypes.Error,
-                new ErrorPayload(
-                    ErrorCodes.ProfileUnavailable,
-                    "Phiên hiện tại không gắn với tài khoản trong cơ sở dữ liệu."
-                ),
-                msg.ReqId
-            ).ToJson());
-
+            conn.Enqueue(Message.Create(MessageTypes.Error,
+                new ErrorPayload(ErrorCodes.ProfileUnavailable, "Tài khoản khách không có hồ sơ lưu trữ."), msg.ReqId).ToJson());
             return;
         }
 
         try
         {
-            // Lấy thông tin tài khoản từ SQL Server.
-            var account = await _accounts.FindByAccountIdAsync(
-                session.DbAccountId.Value
-            );
+            AccountRecord? account = Guid.TryParse(session.AccountId, out var accGuid)
+                ? await _accounts.FindByAccountIdAsync(accGuid)
+                : await _accounts.FindByUidAsync(session.AccountId);
 
             if (account == null)
             {
-                conn.Enqueue(Message.Create(
-                    MessageTypes.Error,
-                    new ErrorPayload(
-                        ErrorCodes.ProfileUnavailable,
-                        "Không tìm thấy hồ sơ tài khoản."
-                    ),
-                    msg.ReqId
-                ).ToJson());
-
+                conn.Enqueue(Message.Create(MessageTypes.Error,
+                    new ErrorPayload(ErrorCodes.ProfileUnavailable, "Không tìm thấy dữ liệu hồ sơ người chơi."), msg.ReqId).ToJson());
                 return;
             }
 
-            // Đồng bộ điểm Rank đang lưu trong Session.
             session.RankPoints = account.RankPoints;
+            var history = await _accounts.GetMatchHistoryAsync(account.AccountId, 20);
 
-            // Tạo dữ liệu trả về Client.
-            var payload = new ProfileStatsPayload(
-                account.RankPoints,
-                account.Reputation
-            );
-
-            conn.Enqueue(Message.Create(
-                MessageTypes.ProfileStats,
-                payload,
-                msg.ReqId
-            ).ToJson());
+            conn.Enqueue(Message.Create(MessageTypes.ProfileStats,
+                new ProfileStatsPayload(account.RankPoints, account.Reputation, history), msg.ReqId).ToJson());
         }
         catch (Exception ex)
         {
-            _log.Error(
-                "HO SO",
-                $"Không tải được hồ sơ của {session.PlayerName}: {ex.Message}"
-            );
-
-            conn.Enqueue(Message.Create(
-                MessageTypes.Error,
-                new ErrorPayload(
-                    ErrorCodes.DbUnavailable,
-                    "Server không đọc được dữ liệu hồ sơ từ SQL Server."
-                ),
-                msg.ReqId
-            ).ToJson());
+            _log.Error(TagProfile, $"Lỗi truy vấn hồ sơ của \"{session.PlayerName}\": {ex.Message}");
+            conn.Enqueue(Message.Create(MessageTypes.Error,
+                new ErrorPayload(ErrorCodes.DbUnavailable, "Không thể tải hồ sơ từ cơ sở dữ liệu."), msg.ReqId).ToJson());
         }
     }
+
     // ------------------------------------------------------------ dùng chung
 
     async Task<IdentityUser?> VerifyAsync(Connection conn, Message msg, string tag, string? idToken)
@@ -298,7 +260,7 @@ public sealed class AuthService
         }
 
         var old = existing.Conn;
-        _sessions.Rotate(existing);                  // token cũ chết, token mới được cấp
+        _sessions.Rotate(existing);
         existing.RankPoints = account.RankPoints;
         existing.Conn = conn;
         existing.State = ConnState.Connected;

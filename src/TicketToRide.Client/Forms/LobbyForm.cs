@@ -2,6 +2,7 @@
 using TicketToRide.Client.Services;
 using TicketToRide.Client.Utils;
 using TicketToRide.ClientCore;
+using TicketToRide.Shared.Models;
 using TicketToRide.Shared.Net;
 using NetMessage = TicketToRide.Shared.Net.Message;
 
@@ -22,6 +23,9 @@ public partial class LobbyForm : Form
     private readonly Color _gold = Theme.Gold;
     private readonly Color _goldLight = Theme.GoldLight;
     private readonly Color _forestGreen = Color.ForestGreen;
+
+    // Header label để cập nhật điểm Rank
+    private Label _lblRank = null!;
 
     // Khu vực ngoài phòng (Tạo / Tham gia phòng)
     private Panel _entryPanel = null!;
@@ -62,6 +66,8 @@ public partial class LobbyForm : Form
     private string? _kickedMessage;
     private bool _voluntaryLogout;
     private bool _isClosingForKick;
+    private bool _gameFormOpened;
+    private bool _initialGameLaunched;
 
     // Trạng thái tab / chế độ
     private Panel _onlineStage = null!;
@@ -113,6 +119,20 @@ public partial class LobbyForm : Form
 
         BindClientEvents();
         ApplyInitialRoomState();
+
+        Shown += async (_, _) =>
+        {
+            await RefreshRankHeaderAsync();
+            if (!_initialGameLaunched &&
+                !string.IsNullOrWhiteSpace(_initialRoomCode) &&
+                string.Equals(_initialRoomStatus, WireStatus.InGame, StringComparison.OrdinalIgnoreCase) &&
+                !_gameFormOpened &&
+                !_kickedByOtherDevice)
+            {
+                _initialGameLaunched = true;
+                OpenOnlineGameBoard();
+            }
+        };
     }
 
     private void ApplyInitialRoomState()
@@ -120,6 +140,7 @@ public partial class LobbyForm : Form
         if (!string.IsNullOrWhiteSpace(_initialRoomCode))
         {
             _currentRoomCode = _initialRoomCode;
+            _isReadyCheckRoom = false;
             ShowRoomView(_initialRoomCode);
             if (string.Equals(_initialRoomStatus, WireStatus.InGame, StringComparison.OrdinalIgnoreCase))
             {
@@ -136,6 +157,13 @@ public partial class LobbyForm : Form
         {
             ShowEntryView();
         }
+    }
+
+    private void ApplyLeaveButtonVisibility()
+    {
+        bool hideLeave = !string.IsNullOrEmpty(_currentRoomCode) && _isReadyCheckRoom;
+        _btnLeaveRoom.Visible = !hideLeave;
+        _btnLeaveRoom.Enabled = !hideLeave;
     }
 
     private void SetupCustomUi()
@@ -155,9 +183,9 @@ public partial class LobbyForm : Form
         var headerPanel = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 132,
+            Height = 142,
             BackColor = navy,
-            Padding = new Padding(42, 12, 42, 10)
+            Padding = new Padding(36, 12, 36, 10)
         };
 
         var headerLayout = new TableLayoutPanel
@@ -167,15 +195,10 @@ public partial class LobbyForm : Form
             RowCount = 1,
             BackColor = Color.Transparent
         };
+        headerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 58F));
+        headerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 42F));
 
-        headerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 64F));
-        headerLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 36F));
-
-        var titlePanel = new Panel
-        {
-            Dock = DockStyle.Fill,
-            BackColor = Color.Transparent
-        };
+        var titlePanel = new Panel { Dock = DockStyle.Fill, BackColor = Color.Transparent };
 
         var lblGameTitle = new Label
         {
@@ -231,42 +254,44 @@ public partial class LobbyForm : Form
             RowCount = 1,
             BackColor = Color.Transparent
         };
-
         userPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100F));
-        userPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76F));
-        userPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 145F));
+        userPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 74F));
+        userPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 160F));
 
-        string username = SessionManager.DisplayName ?? "Người chơi";
+        string username = SessionManager.DisplayName ?? SessionManager.Client?.PlayerName ?? "Người chơi";
 
-        var userInfoPanel = new Panel
+        var userInfoLayout = new TableLayoutPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = Color.Transparent
+            ColumnCount = 1,
+            RowCount = 2,
+            BackColor = Color.Transparent,
+            Padding = new Padding(0, 14, 8, 10)
         };
+        userInfoLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32F));
+        userInfoLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100F));
 
         var lblUsername = new Label
         {
             Text = username,
             Font = new Font("Segoe UI", 12F, FontStyle.Bold),
             ForeColor = Color.White,
-            Dock = DockStyle.Bottom,
-            Height = 30,
+            Dock = DockStyle.Fill,
             TextAlign = ContentAlignment.MiddleRight,
-            Margin = new Padding(0, 0, 0, 5)
+            AutoEllipsis = true
         };
 
-        var lblRank = new Label
+        _lblRank = new Label
         {
             Text = "Hạng: Chưa xếp hạng",
-            Font = new Font("Segoe UI", 10F),
+            Font = new Font("Segoe UI", 9.5F),
             ForeColor = gold,
-            Dock = DockStyle.Bottom,
-            Height = 30,
-            TextAlign = ContentAlignment.MiddleRight
+            Dock = DockStyle.Fill,
+            TextAlign = ContentAlignment.TopRight
         };
 
-        userInfoPanel.Controls.Add(lblUsername);
-        userInfoPanel.Controls.Add(lblRank);
+        userInfoLayout.Controls.Add(lblUsername, 0, 0);
+        userInfoLayout.Controls.Add(_lblRank, 0, 1);
 
         var avatar = new CircleAvatar
         {
@@ -286,26 +311,20 @@ public partial class LobbyForm : Form
             Font = new Font("Segoe UI", 11F, FontStyle.Bold),
             Dock = DockStyle.Fill,
             Cursor = Cursors.Hand,
-            Margin = new Padding(8, 20, 0, 20)
+            Margin = new Padding(8, 26, 4, 26)
         };
-
         btnLogout.FlatAppearance.BorderColor = Color.White;
         btnLogout.FlatAppearance.BorderSize = 2;
         btnLogout.Click += async (_, _) => await HandleLogoutAsync(btnLogout);
 
-        userPanel.Controls.Add(userInfoPanel, 0, 0);
+        userPanel.Controls.Add(userInfoLayout, 0, 0);
         userPanel.Controls.Add(avatar, 1, 0);
         userPanel.Controls.Add(btnLogout, 2, 0);
 
         headerLayout.Controls.Add(titlePanel, 0, 0);
         headerLayout.Controls.Add(userPanel, 1, 0);
 
-        var headerAccent = new Panel
-        {
-            Dock = DockStyle.Bottom,
-            Height = 5,
-            BackColor = gold
-        };
+        var headerAccent = new Panel { Dock = DockStyle.Bottom, Height = 5, BackColor = gold };
 
         headerPanel.Controls.Add(headerLayout);
         headerPanel.Controls.Add(headerAccent);
@@ -340,7 +359,6 @@ public partial class LobbyForm : Form
             Visible = false,
             Cursor = Cursors.Hand
         };
-
         _btnReconnect.FlatAppearance.BorderSize = 0;
         _btnReconnect.Click += async (_, _) => await HandleReconnectAsync();
 
@@ -370,8 +388,24 @@ public partial class LobbyForm : Form
 
     private void OpenProfile()
     {
-        using var dlg = new ProfileForm();
+        using var dlg = new ProfileForm(_client);
         dlg.ShowDialog(this);
+        _ = RefreshRankHeaderAsync();
+    }
+
+    private async Task RefreshRankHeaderAsync()
+    {
+        if (_client == null || string.IsNullOrEmpty(_client.PlayerId)) return;
+        try
+        {
+            var stats = await _client.GetProfileStatsAsync();
+            string tier = RankRules.GetTierName(stats.RankPoints);
+            _lblRank.Text = $"Hạng: {tier} ({stats.RankPoints}đ) · Uy tín: {stats.Reputation}%";
+        }
+        catch (Exception ex)
+        {
+            SetStatus($"Không tải được hồ sơ từ Server: {ex.Message}", true);
+        }
     }
 
     private void BuildEntryPanel()
@@ -670,7 +704,7 @@ public partial class LobbyForm : Form
     {
         _lblFindHint.Text = _isOnlineTab
             ? (_isRanked ? "Xếp hạng" : "Đấu thường") + " · 2–4 người"
-            : "Chơi offline · không tính điểm hạng";
+            : $"Chơi offline · {_offlinePlayers} người · không tính điểm hạng";
     }
 
     private static void StyleCard(Panel outer, bool selected, Color accent)
@@ -985,7 +1019,9 @@ public partial class LobbyForm : Form
         _roomPanel.Controls.Add(topBar);
     }
 
-    // ------------------------------------------------------------ kết nối sự kiện GameClient
+    // =========================================================================
+    // KẾT NỐI SỰ KIỆN MẠNG & MỞ BÀN CỜ GAMEFORM
+    // =========================================================================
 
     private void BindClientEvents()
     {
@@ -994,238 +1030,246 @@ public partial class LobbyForm : Form
 
         _client.MessageReceived += OnServerMessageReceived;
         _client.Disconnected += OnServerDisconnected;
+        _client.RoomUpdated += OnClientRoomUpdated;
+        _client.GameSnapshotUpdated += OnClientGameSnapshotUpdated;
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
         StopMatchSearchUi();
         _statusTimer.Stop();
-        _matchTimer.Dispose();
-        _statusTimer.Dispose();
+
+        if (!_voluntaryLogout && !_kickedByOtherDevice && _client != null && !_gameFormOpened)
+        {
+            _voluntaryLogout = true;
+            try { _ = Task.Run(async () => { try { await _client.LogoutAsync(); } catch { } }); } catch { }
+        }
+
         if (_client != null)
         {
             _client.MessageReceived -= OnServerMessageReceived;
             _client.Disconnected -= OnServerDisconnected;
+            _client.RoomUpdated -= OnClientRoomUpdated;
+            _client.GameSnapshotUpdated -= OnClientGameSnapshotUpdated;
         }
         base.OnFormClosing(e);
     }
 
-    private void TriggerSessionReplaced(string? message)
+    private void OnClientRoomUpdated(RoomUpdatedPayload room)
     {
-        if (_kickedByOtherDevice || _voluntaryLogout || _isClosingForKick) return;
-        _kickedByOtherDevice = true;
-        _kickedMessage = message ?? "Tài khoản của bạn đã được đăng nhập trên một thiết bị khác.";
+        ApplyRoomUpdate(room);
+        if (room.Status == WireStatus.InGame && !_gameFormOpened)
+            OpenOnlineGameBoard();
+    }
 
-        if (InvokeRequired)
+    private void OnClientGameSnapshotUpdated(System.Text.Json.JsonElement _)
+    {
+        if (!_gameFormOpened)
+            OpenOnlineGameBoard();
+    }
+
+    private void ClearReadyCheckLine()
+    {
+        if (_lblStatus.Text.Contains("ghép được phòng", StringComparison.OrdinalIgnoreCase) ||
+            _lblStatus.Text.Contains("xác nhận", StringComparison.OrdinalIgnoreCase))
         {
-            try
-            {
-                BeginInvoke(new Action(() => TriggerSessionReplaced(_kickedMessage)));
-            }
-            catch { }
-            return;
+            _lblStatus.Text = "";
+            _statusTimer.Stop();
+            if (!_isSearchingMatch && !_btnReconnect.Visible)
+                _footerPanel.Visible = false;
         }
+    }
 
-        _isClosingForKick = true;
+    private void OpenOnlineGameBoard()
+    {
+        if (_client == null || _gameFormOpened || IsDisposed) return;
+        _gameFormOpened = true;
+        _isReadyCheckRoom = false;
+        _readyCheckRemaining = 0;
         StopMatchSearchUi();
-        _statusTimer.Stop();
-        _matchTimer.Stop();
-
-        try
+        ClearReadyCheckLine();
+        Hide();
+        using (var gameForm = new GameForm(_client))
         {
-            if (_client != null)
-            {
-                _client.MessageReceived -= OnServerMessageReceived;
-                _client.Disconnected -= OnServerDisconnected;
-                _ = _client.DisconnectAsync();
-            }
+            gameForm.ShowDialog(this);
         }
-        catch { }
-
-        DialogResult = DialogResult.Abort;
-        Close();
+        _gameFormOpened = false;
+        if (!IsDisposed && !_kickedByOtherDevice && !_voluntaryLogout)
+        {
+            Show();
+            ShowEntryView();
+            _ = RefreshRankHeaderAsync();
+        }
     }
 
     private void OnServerMessageReceived(NetMessage msg)
     {
         switch (msg.Type)
         {
+            case MessageTypes.RoomUpdated:
+                {
+                    var room = msg.ReadPayload<RoomUpdatedPayload>();
+                    if (room != null)
+                        OnClientRoomUpdated(room);
+                    break;
+                }
             case MessageTypes.MatchStatus:
                 {
                     var st = msg.ReadPayload<MatchStatusPayload>();
                     if (st != null)
                     {
                         _isReadyCheckRoom = false;
-                        _currentRoomCode = null;
-                        _isReady = false;
-                        ShowEntryView();
+                        _readyCheckRemaining = 0;
+                        if (_roomPanel.Visible)
+                            ShowEntryView();
 
-                        _searchIsRanked = st.IsRanked;
-                        _queuedCount = st.QueuedCount;
-                        _neededPlayers = st.NeededPlayers;
-                        _matchElapsedSeconds = Math.Max(0, st.ElapsedSeconds);
                         _isSearchingMatch = true;
-                        if (_isOnlineTab)
-                            _btnFindMatch.Text = "HỦY TÌM TRẬN";
-                        _matchTimer.Start();
+                        _searchIsRanked = st.IsRanked;
+                        _queuedCount = Math.Max(1, st.QueuedCount);
+                        _neededPlayers = Math.Max(Protocol.MinPlayers, st.NeededPlayers);
+                        _matchElapsedSeconds = Math.Max(0, st.ElapsedSeconds);
+                        if (!_matchTimer.Enabled) _matchTimer.Start();
+                        if (_isOnlineTab) _btnFindMatch.Text = "HỦY TÌM TRẬN";
                         RenderMatchSearchingText();
                     }
                     break;
                 }
-
             case MessageTypes.MatchFound:
                 {
-                    var found = msg.ReadPayload<MatchFoundPayload>();
-                    StopMatchSearchUi();
-                    if (found != null)
+                    var mf = msg.ReadPayload<MatchFoundPayload>();
+                    if (mf != null)
                     {
-                        _currentRoomCode = found.RoomCode;
+                        StopMatchSearchUi();
                         _isReadyCheckRoom = true;
-                        _readyCheckRemaining = Protocol.ReadyCheckSeconds;
-                        _searchIsRanked = found.IsRanked;
+                        _readyCheckRemaining = Math.Max(0, Protocol.ReadyCheckSeconds);
                         _isReady = false;
-                        ShowRoomView(found.RoomCode);
-                        RenderPlayersList(found.Players, hostId: found.Players.FirstOrDefault(p => p.IsHost)?.PlayerId, wireStatus: WireStatus.Lobby, isReadyCheck: true, remainingSeconds: Protocol.ReadyCheckSeconds);
+                        ShowRoomView(mf.RoomCode);
+                        RenderReadyCheckPlayers(mf.Players);
                     }
                     break;
                 }
-
             case MessageTypes.ReadyCheckUpdated:
                 {
                     var rc = msg.ReadPayload<ReadyCheckUpdatedPayload>();
                     if (rc != null)
                     {
                         StopMatchSearchUi();
-                        _currentRoomCode = rc.RoomCode;
                         _isReadyCheckRoom = true;
                         _readyCheckRemaining = Math.Max(0, rc.RemainingSeconds);
-                        _searchIsRanked = rc.IsRanked;
                         ShowRoomView(rc.RoomCode);
-                        RenderPlayersList(rc.Players, hostId: rc.Players.FirstOrDefault(p => p.IsHost)?.PlayerId, wireStatus: WireStatus.Lobby, isReadyCheck: true, remainingSeconds: rc.RemainingSeconds);
+                        RenderReadyCheckPlayers(rc.Players);
                     }
                     break;
                 }
-
+            case MessageTypes.GameEnded:
+                {
+                    StopMatchSearchUi();
+                    ClearReadyCheckLine();
+                    _isReadyCheckRoom = false;
+                    _readyCheckRemaining = 0;
+                    ShowEntryView();
+                    break;
+                }
             case MessageTypes.MatchPenalty:
                 {
-                    var pen = msg.ReadPayload<MatchPenaltyPayload>();
+                    var mp = msg.ReadPayload<MatchPenaltyPayload>();
                     StopMatchSearchUi();
                     _isReadyCheckRoom = false;
-                    _currentRoomCode = null;
-                    _isReady = false;
+                    _readyCheckRemaining = 0;
                     ShowEntryView();
-                    var text = pen?.Message ?? $"Bạn chưa sẵn sàng nên bị cấm ghép trận Rank/Thường trong {Protocol.MatchPenaltySeconds} giây.";
-                    SetStatus(text, true);
+                    SetStatus(mp?.Message ?? "Bạn bị phạt do không xác nhận sẵn sàng.", true);
                     break;
                 }
-
-            case MessageTypes.RoomUpdated:
-                StopMatchSearchUi();
-                var update = msg.ReadPayload<RoomUpdatedPayload>();
-                if (update != null) ApplyRoomUpdate(update);
-                break;
-
-            case "GAME_SNAPSHOT":
-                StopMatchSearchUi();
-                if (!string.IsNullOrWhiteSpace(_currentRoomCode))
-                {
-                    ShowRoomView(_currentRoomCode);
-                    _lblRoomHint.Text = "Đang trong trận — đã đồng bộ dữ liệu ván đấu.";
-                    SetStatus($"Đã khôi phục tiến trình ván đấu tại phòng {_currentRoomCode}. Tiếp tục chơi!", false);
-                }
-                break;
-
-            case MessageTypes.PlayerConnection:
-                var conn = msg.ReadPayload<PlayerConnectionPayload>();
-                if (conn != null) UpdateMemberConnection(conn);
-                break;
-
             case MessageTypes.Error:
-                var err = msg.ReadPayload<ErrorPayload>();
-                if (err != null)
                 {
-                    if (string.Equals(err.Code, ErrorCodes.SessionReplaced, StringComparison.Ordinal))
+                    var err = msg.ReadPayload<ErrorPayload>();
+                    if (err != null)
                     {
-                        TriggerSessionReplaced(err.Message);
-                        return;
+                        if (err.Code == ErrorCodes.SessionReplaced)
+                        {
+                            _kickedByOtherDevice = true;
+                            _kickedMessage = err.Message;
+                            if (!_isClosingForKick)
+                            {
+                                _isClosingForKick = true;
+                                DialogResult = DialogResult.Abort;
+                                Close();
+                            }
+                            return;
+                        }
+                        SetStatus(err.Message, true);
                     }
-                    SetStatus(err.Message, true);
+                    break;
                 }
-                break;
-
-            case "GAME_ENDED":
-                StopMatchSearchUi();
-                _isReadyCheckRoom = false;
-                _currentRoomCode = null;
-                _isReady = false;
-                ShowEntryView();
-                SetStatus("Trận đấu đã kết thúc. Bạn có thể tìm trận mới hoặc tạo/vào phòng.", false);
-                break;
         }
     }
 
     private void OnServerDisconnected(string reason)
     {
-        if (_voluntaryLogout || _isClosingForKick) return;
+        if (_voluntaryLogout || _kickedByOtherDevice) return;
         StopMatchSearchUi();
-
-        if (_kickedByOtherDevice || string.IsNullOrEmpty(SessionManager.ResumeToken) ||
-            reason.Contains("đăng nhập", StringComparison.OrdinalIgnoreCase) ||
-            reason.Contains("SESSION_REPLACED", StringComparison.OrdinalIgnoreCase))
-        {
-            TriggerSessionReplaced(_kickedMessage ?? "Tài khoản của bạn đã được đăng nhập trên một thiết bị khác.");
-            return;
-        }
-
-        SetStatus($"Mất kết nối tới Server: {reason}", true);
+        _isReadyCheckRoom = false;
+        _readyCheckRemaining = 0;
+        ApplyLeaveButtonVisibility();
         _btnReconnect.Visible = true;
+        SetStatus($"Mất kết nối tới server: {reason}", true);
     }
 
-    // ------------------------------------------------------------ thao tác sảnh chờ & ghép trận
+    // =========================================================================
+    // XỬ LÝ NÚT BẤM (OFFLINE & ONLINE)
+    // =========================================================================
 
     private async Task HandleFindOrCancelMatchAsync()
     {
         if (!_isOnlineTab)
         {
-            SetStatus($"Đã chọn: {(_isBotMode ? "chơi với máy" : "chung một máy")}, {_offlinePlayers} người. Bàn chơi sẽ được nối vào ở giai đoạn sau.", false);
+            Hide();
+            try
+            {
+                using var gameForm = new GameForm(_isBotMode, _offlinePlayers);
+                gameForm.ShowDialog(this);
+            }
+            finally
+            {
+                if (!IsDisposed)
+                    Show();
+            }
             return;
         }
 
         if (_client == null)
         {
-            SetStatus("Chưa kết nối tới Server.", true);
+            SetStatus("Chưa kết nối tới máy chủ.", true);
             return;
         }
 
-        _btnFindMatch.Enabled = false;
         try
         {
-            if (!_isSearchingMatch)
-            {
-                _searchIsRanked = _isRanked;
-                _queuedCount = 1;
-                _neededPlayers = Protocol.MinPlayers;
-                _matchElapsedSeconds = 0;
-
-                await _client.FindMatchAsync(_isRanked);
-                _isSearchingMatch = true;
-                _btnFindMatch.Text = "HỦY TÌM TRẬN";
-                _matchTimer.Start();
-                RenderMatchSearchingText();
-            }
-            else
+            _btnFindMatch.Enabled = false;
+            if (_isSearchingMatch)
             {
                 await _client.CancelMatchAsync();
                 StopMatchSearchUi();
                 SetStatus("Đã hủy tìm trận.", false);
             }
-        }
-        catch (ServerErrorException ex) when (string.Equals(ex.Code, ErrorCodes.SessionReplaced, StringComparison.Ordinal))
-        {
-            TriggerSessionReplaced(ex.Message);
+            else
+            {
+                await _client.FindMatchAsync(_isRanked);
+                _isReadyCheckRoom = false;
+                _readyCheckRemaining = 0;
+                _isSearchingMatch = true;
+                _searchIsRanked = _isRanked;
+                _queuedCount = 1;
+                _neededPlayers = Protocol.MinPlayers;
+                _matchElapsedSeconds = 0;
+                _matchTimer.Start();
+                _btnFindMatch.Text = "HỦY TÌM TRẬN";
+                RenderMatchSearchingText();
+            }
         }
         catch (Exception ex)
         {
+            StopMatchSearchUi();
             SetStatus(ex.Message, true);
         }
         finally
@@ -1234,53 +1278,18 @@ public partial class LobbyForm : Form
         }
     }
 
-    private async Task CancelMatchQuietlyIfNeededAsync()
-    {
-        if (!_isSearchingMatch) return;
-        StopMatchSearchUi();
-        if (_client != null)
-        {
-            try { await _client.CancelMatchAsync(); } catch { }
-        }
-    }
-
-    private void StopMatchSearchUi()
-    {
-        _isSearchingMatch = false;
-        _matchTimer.Stop();
-        _matchElapsedSeconds = 0;
-        if (_isOnlineTab)
-            _btnFindMatch.Text = "TÌM TRẬN";
-    }
-
-    private void RenderMatchSearchingText()
-    {
-        string modeLabel = _searchIsRanked ? "Xếp hạng" : "Đấu thường";
-        string text = $"Đang tìm trận {modeLabel}: {_queuedCount} người trong hàng chờ (tối thiểu {_neededPlayers}) · {_matchElapsedSeconds}s";
-        _lblStatus.Text = text;
-        _lblStatus.ForeColor = Color.White;
-        _footerPanel.Visible = true;
-        _statusTimer.Stop();
-    }
-
     private async Task HandleCreateRoomAsync()
     {
         if (_client == null) return;
-        await CancelMatchQuietlyIfNeededAsync();
-        SetActionsEnabled(false);
-        SetStatus("Đang tạo phòng mới...", false);
         try
         {
+            _btnCreateRoom.Enabled = false;
             var code = await _client.CreateRoomAsync();
-            _currentRoomCode = code;
             _isReadyCheckRoom = false;
+            _readyCheckRemaining = 0;
             _isReady = false;
             ShowRoomView(code);
-            SetStatus($"Đã tạo phòng {code}. Chia sẻ mã này cho bạn bè để vào phòng.", false);
-        }
-        catch (ServerErrorException ex) when (string.Equals(ex.Code, ErrorCodes.SessionReplaced, StringComparison.Ordinal))
-        {
-            TriggerSessionReplaced(ex.Message);
+            SetStatus($"Đã tạo phòng {code}. Chia sẻ mã này cho bạn bè để cùng tham gia.", false);
         }
         catch (Exception ex)
         {
@@ -1288,7 +1297,7 @@ public partial class LobbyForm : Form
         }
         finally
         {
-            SetActionsEnabled(true);
+            _btnCreateRoom.Enabled = true;
         }
     }
 
@@ -1296,29 +1305,21 @@ public partial class LobbyForm : Form
     {
         if (_client == null) return;
         var code = _txtRoomCode.Text.Trim();
-
-        if (code.Length != 6 || !code.All(char.IsDigit))
+        if (code.Length != 6)
         {
-            SetStatus("Mã phòng không hợp lệ. Vui lòng nhập đúng 6 chữ số.", true);
-            _txtRoomCode.Focus();
+            SetStatus("Vui lòng nhập đúng mã phòng 6 chữ số.", true);
             return;
         }
 
-        await CancelMatchQuietlyIfNeededAsync();
-        SetActionsEnabled(false);
-        SetStatus($"Đang tham gia phòng {code}...", false);
         try
         {
+            _btnJoinRoom.Enabled = false;
             await _client.JoinRoomAsync(code);
-            _currentRoomCode = code;
             _isReadyCheckRoom = false;
+            _readyCheckRemaining = 0;
             _isReady = false;
             ShowRoomView(code);
             SetStatus($"Đã vào phòng {code}.", false);
-        }
-        catch (ServerErrorException ex) when (string.Equals(ex.Code, ErrorCodes.SessionReplaced, StringComparison.Ordinal))
-        {
-            TriggerSessionReplaced(ex.Message);
         }
         catch (Exception ex)
         {
@@ -1326,21 +1327,23 @@ public partial class LobbyForm : Form
         }
         finally
         {
-            SetActionsEnabled(true);
+            _btnJoinRoom.Enabled = true;
         }
     }
 
     private async Task HandleToggleReadyAsync()
     {
         if (_client == null) return;
-        _btnReady.Enabled = false;
         try
         {
-            await _client.SetReadyAsync(!_isReady);
-        }
-        catch (ServerErrorException ex) when (string.Equals(ex.Code, ErrorCodes.SessionReplaced, StringComparison.Ordinal))
-        {
-            TriggerSessionReplaced(ex.Message);
+            _btnReady.Enabled = false;
+            bool next = !_isReady;
+            await _client.SetReadyAsync(next);
+            _isReady = next;
+            _btnReady.Text = _isReadyCheckRoom
+                ? (_isReady ? "Đã xác nhận" : "Xác nhận sẵn sàng")
+                : (_isReady ? "Hủy sẵn sàng" : "Sẵn sàng");
+            _btnReady.BackColor = _isReady ? Color.DarkGoldenrod : _forestGreen;
         }
         catch (Exception ex)
         {
@@ -1355,39 +1358,11 @@ public partial class LobbyForm : Form
     private async Task HandleStartGameAsync()
     {
         if (_client == null) return;
-        _btnStartGame.Enabled = false;
-        SetStatus("Đang bắt đầu ván đấu...", false);
         try
         {
+            _btnStartGame.Enabled = false;
+            ClearReadyCheckLine();
             await _client.StartGameAsync();
-        }
-        catch (ServerErrorException ex) when (string.Equals(ex.Code, ErrorCodes.SessionReplaced, StringComparison.Ordinal))
-        {
-            TriggerSessionReplaced(ex.Message);
-        }
-        catch (Exception ex)
-        {
-            SetStatus(ex.Message, true);
-            _btnStartGame.Enabled = true;
-        }
-    }
-
-    private async Task HandleLeaveRoomAsync()
-    {
-        if (_client == null) return;
-        _btnLeaveRoom.Enabled = false;
-        try
-        {
-            await _client.LeaveRoomAsync();
-            _isReadyCheckRoom = false;
-            _currentRoomCode = null;
-            _isReady = false;
-            ShowEntryView();
-            SetStatus("Bạn đã rời khỏi phòng.", false);
-        }
-        catch (ServerErrorException ex) when (string.Equals(ex.Code, ErrorCodes.SessionReplaced, StringComparison.Ordinal))
-        {
-            TriggerSessionReplaced(ex.Message);
         }
         catch (Exception ex)
         {
@@ -1395,24 +1370,51 @@ public partial class LobbyForm : Form
         }
         finally
         {
+            _btnStartGame.Enabled = true;
+        }
+    }
+
+    private async Task HandleLeaveRoomAsync()
+    {
+        if (_isReadyCheckRoom)
+        {
+            ApplyLeaveButtonVisibility();
+            SetStatus("Đã ghép được phòng, không thể rời phòng khi đang xác nhận sẵn sàng.", true);
+            return;
+        }
+
+        if (_client == null)
+        {
+            ShowEntryView();
+            return;
+        }
+
+        try
+        {
+            _btnLeaveRoom.Enabled = false;
+            await _client.LeaveRoomAsync();
+        }
+        catch { }
+        finally
+        {
             _btnLeaveRoom.Enabled = true;
+            _isReadyCheckRoom = false;
+            _readyCheckRemaining = 0;
+            _isReady = false;
+            ShowEntryView();
+            SetStatus("Đã rời phòng.", false);
         }
     }
 
     private async Task HandleReconnectAsync()
     {
         if (_client == null) return;
-        _btnReconnect.Enabled = false;
-        SetStatus("Đang kết nối lại với Server...", false);
         try
         {
+            _btnReconnect.Enabled = false;
             await _client.ReconnectAsync();
             _btnReconnect.Visible = false;
-            SetStatus("Đã khôi phục kết nối thành công!", false);
-        }
-        catch (ServerErrorException ex) when (string.Equals(ex.Code, ErrorCodes.SessionReplaced, StringComparison.Ordinal))
-        {
-            TriggerSessionReplaced(ex.Message);
+            SetStatus("Đã kết nối lại thành công!", false);
         }
         catch (Exception ex)
         {
@@ -1424,193 +1426,141 @@ public partial class LobbyForm : Form
         }
     }
 
-    // ------------------------------------------------------------ cập nhật giao diện từ gói tin Server
-
-    private void ApplyRoomUpdate(RoomUpdatedPayload update)
+    private async Task HandleLogoutAsync(Button btn)
     {
-        var (roomCode, status, hostId, members) = update;
-        _currentRoomCode = roomCode;
-        ShowRoomView(roomCode);
-
-        RenderPlayersList(members, hostId, status, _isReadyCheckRoom, _readyCheckRemaining);
-
-        if (status == WireStatus.InGame)
+        _voluntaryLogout = true;
+        btn.Enabled = false;
+        try
         {
-            _isReadyCheckRoom = false;
-            SetStatus("Ván đấu đang diễn ra! (Đã đồng bộ trạng thái phòng/trận)", false);
+            if (_client != null) await _client.LogoutAsync();
+        }
+        catch { }
+        finally
+        {
+            SessionManager.Clear();
+            DialogResult = DialogResult.Retry;
+            Close();
         }
     }
 
-    private void RenderPlayersList(
-        IReadOnlyList<PlayerPublic> members,
-        string? hostId,
-        string wireStatus,
-        bool isReadyCheck,
-        int remainingSeconds)
-    {
-        var myId = SessionManager.Uid ?? _client?.PlayerId;
-        var isHost = string.Equals(hostId, myId, StringComparison.Ordinal);
-
-        _lvMembers.BeginUpdate();
-        _lvMembers.Items.Clear();
-
-        int index = 1;
-        bool allPlayersReady = members.Count > 0;
-
-        foreach (var member in members)
-        {
-            var (playerId, playerName, connState, ready, memberIsHost) = member;
-
-            if (string.Equals(playerId, myId, StringComparison.Ordinal))
-                _isReady = ready;
-
-            bool countsAsReady = isReadyCheck ? ready : (memberIsHost || ready);
-            if (!countsAsReady || connState != WireStatus.Connected)
-                allPlayersReady = false;
-
-            var item = new ListViewItem(index.ToString());
-            item.Tag = playerId;
-            item.SubItems.Add(string.Equals(playerId, myId, StringComparison.Ordinal)
-                ? $"{playerName} (Bạn)"
-                : playerName);
-            item.SubItems.Add(memberIsHost ? "Chủ phòng" : "Thành viên");
-            item.SubItems.Add(ready ? "Đã sẵn sàng" : (memberIsHost && !isReadyCheck ? "Chủ phòng" : "Chưa sẵn sàng"));
-            item.SubItems.Add(FormatConnState(connState));
-
-            if (connState != WireStatus.Connected)
-                item.ForeColor = Color.Firebrick;
-            else if (ready || (memberIsHost && !isReadyCheck))
-                item.ForeColor = _forestGreen;
-
-            _lvMembers.Items.Add(item);
-            index++;
-        }
-        _lvMembers.EndUpdate();
-
-        if (isReadyCheck)
-        {
-            _btnStartGame.Visible = false;
-            _btnReady.Visible = true;
-            _btnReady.Enabled = true;
-            _btnReady.Text = _isReady ? "Đã sẵn sàng ✓" : "Sẵn sàng";
-            _btnReady.BackColor = _isReady ? Color.DarkGoldenrod : _forestGreen;
-
-            string modeName = _searchIsRanked ? "Xếp hạng" : "Đấu thường";
-            _lblRoomHint.Text = $"Tìm thấy trận {modeName}! Xác nhận sẵn sàng trong {Math.Max(0, remainingSeconds)}s...";
-            SetStatus($"Tìm thấy trận {modeName} — còn {Math.Max(0, remainingSeconds)}s để bấm Sẵn sàng (chưa sẵn sàng sẽ bị cấm tìm trận {Protocol.MatchPenaltySeconds}s).", false);
-            return;
-        }
-
-        _btnStartGame.Visible = isHost;
-        _btnReady.Visible = !isHost;
-
-        if (isHost)
-        {
-            bool enoughPlayers = members.Count >= Protocol.MinPlayers && members.Count <= Protocol.MaxPlayers;
-            _btnStartGame.Enabled = enoughPlayers && allPlayersReady;
-            _lblRoomHint.Text = !enoughPlayers
-                ? $"Cần tối thiểu {Protocol.MinPlayers} người chơi để bắt đầu."
-                : !allPlayersReady
-                    ? "Đang chờ tất cả thành viên bấm Sẵn sàng..."
-                    : "Tất cả đã sẵn sàng! Bạn có thể bắt đầu ván đấu.";
-        }
-        else
-        {
-            _btnReady.Enabled = true;
-            _btnReady.Text = _isReady ? "Hủy sẵn sàng" : "Sẵn sàng";
-            _btnReady.BackColor = _isReady ? Color.DarkGoldenrod : _forestGreen;
-            _lblRoomHint.Text = _isReady
-                ? "Bạn đã sẵn sàng. Đang chờ chủ phòng bắt đầu..."
-                : "Bấm \"Sẵn sàng\" khi bạn đã chuẩn bị xong.";
-        }
-    }
-
-    private void UpdateMemberConnection(PlayerConnectionPayload conn)
-    {
-        var (playerId, connState) = conn;
-        foreach (ListViewItem item in _lvMembers.Items)
-        {
-            if (item.Tag is string id && id == playerId && item.SubItems.Count >= 5)
-            {
-                item.SubItems[4].Text = FormatConnState(connState);
-                item.ForeColor = connState == WireStatus.Connected ? _forestGreen : Color.Firebrick;
-                break;
-            }
-        }
-    }
-
-    private static string FormatConnState(string state) => state switch
-    {
-        WireStatus.Connected => "Trực tuyến",
-        WireStatus.Disconnected => "Mất kết nối (chờ nối lại)",
-        WireStatus.LeftMatch => "Đã rời trận",
-        _ => state
-    };
+    // =========================================================================
+    // CẬP NHẬT GIAO DIỆN PHÒNG CHỜ & THANH TRẠNG THÁI
+    // =========================================================================
 
     private void ShowEntryView()
     {
-        _entryPanel.Visible = true;
+        _currentRoomCode = null;
+        _isReady = false;
+        _isReadyCheckRoom = false;
+        _readyCheckRemaining = 0;
         _roomPanel.Visible = false;
-        _txtRoomCode.Clear();
+        _entryPanel.Visible = true;
+        ApplyLeaveButtonVisibility();
+        ClearReadyCheckLine();
     }
 
-    private void ShowRoomView(string roomCode)
+    private void ShowRoomView(string code)
     {
+        _currentRoomCode = code;
+        _lblRoomCodeValue.Text = code;
         _entryPanel.Visible = false;
         _roomPanel.Visible = true;
-        _lblRoomCodeValue.Text = roomCode;
+        ApplyLeaveButtonVisibility();
     }
 
-    private void SetActionsEnabled(bool enabled)
+    private void ApplyRoomUpdate(RoomUpdatedPayload room)
     {
-        _btnCreateRoom.Enabled = enabled;
-        _btnJoinRoom.Enabled = enabled;
-        _txtRoomCode.Enabled = enabled;
+        string myId = _client?.PlayerId ?? "";
+        bool stillInRoom = !string.IsNullOrEmpty(myId) && room.Players.Any(p => p.PlayerId == myId);
+
+        if (room.Status == WireStatus.Ended || !stillInRoom)
+        {
+            ShowEntryView();
+            return;
+        }
+
+        _isReadyCheckRoom = false;
+        _readyCheckRemaining = 0;
+        ClearReadyCheckLine();
+        ShowRoomView(room.RoomCode);
+        _lvMembers.Items.Clear();
+
+        bool amHost = room.HostId == myId;
+
+        for (int i = 0; i < room.Players.Count; i++)
+        {
+            var p = room.Players[i];
+            if (p.PlayerId == myId) _isReady = p.Ready;
+
+            var item = new ListViewItem((i + 1).ToString());
+            item.SubItems.Add(p.Name + (p.PlayerId == myId ? " (Bạn)" : ""));
+            item.SubItems.Add(p.IsHost ? "Chủ phòng" : "Thành viên");
+            item.SubItems.Add(p.IsHost ? "Chủ phòng" : (p.Ready ? "Sẵn sàng" : "Chưa sẵn sàng"));
+            item.SubItems.Add(p.Status == WireStatus.Connected ? "Trực tuyến" : "Mất kết nối");
+            _lvMembers.Items.Add(item);
+        }
+
+        _btnStartGame.Visible = amHost;
+        _btnReady.Visible = !amHost;
+        _btnReady.Text = _isReady ? "Hủy sẵn sàng" : "Sẵn sàng";
+        _btnReady.BackColor = _isReady ? Color.DarkGoldenrod : _forestGreen;
+
+        _lblRoomHint.Text = amHost
+            ? $"Có {room.Players.Count}/{Protocol.MaxPlayers} người chơi. Bấm 'Bắt đầu ván đấu' khi mọi người đã sẵn sàng."
+            : "Hãy bấm 'Sẵn sàng' và chờ chủ phòng bắt đầu ván đấu.";
+    }
+
+    private void RenderReadyCheckPlayers(List<PlayerPublic> players)
+    {
+        _lvMembers.Items.Clear();
+        string myId = _client?.PlayerId ?? "";
+
+        for (int i = 0; i < players.Count; i++)
+        {
+            var p = players[i];
+            if (p.PlayerId == myId) _isReady = p.Ready;
+
+            var item = new ListViewItem((i + 1).ToString());
+            item.SubItems.Add(p.Name + (p.PlayerId == myId ? " (Bạn)" : ""));
+            item.SubItems.Add("Ghép trận");
+            item.SubItems.Add(p.Ready ? "Đã xác nhận" : "Chờ xác nhận...");
+            item.SubItems.Add(p.Status == WireStatus.Connected ? "Trực tuyến" : "Mất kết nối");
+            _lvMembers.Items.Add(item);
+        }
+
+        ApplyLeaveButtonVisibility();
+        _btnStartGame.Visible = false;
+        _btnReady.Visible = true;
+        _btnReady.Text = _isReady ? "Đã xác nhận" : "Xác nhận sẵn sàng";
+        _btnReady.BackColor = _isReady ? Color.DarkGoldenrod : _forestGreen;
+
+        int sec = Math.Max(0, _readyCheckRemaining);
+        _lblRoomHint.Text = $"Đã ghép được phòng! Xác nhận sẵn sàng ({sec}s)...";
+        SetStatus($"Đã ghép được phòng! Còn {sec} giây để xác nhận.", false);
+    }
+
+    private void RenderMatchSearchingText()
+    {
+        string mode = _searchIsRanked ? "Xếp hạng" : "Đấu thường";
+        SetStatus($"Đang tìm trận {mode}... ({_queuedCount}/{_neededPlayers} người) — {_matchElapsedSeconds}s", false);
+    }
+
+    private void StopMatchSearchUi()
+    {
+        _isSearchingMatch = false;
+        _matchTimer.Stop();
+        if (_isOnlineTab && _btnFindMatch != null)
+            _btnFindMatch.Text = "TÌM TRẬN";
     }
 
     private void SetStatus(string text, bool isError)
     {
         _lblStatus.Text = text;
-        _lblStatus.ForeColor = isError ? ColorTranslator.FromHtml("#FF9B8A") : Color.White;
-        _footerPanel.Visible = !string.IsNullOrWhiteSpace(text);
-
+        _lblStatus.ForeColor = isError ? Color.FromArgb(255, 196, 188) : Color.White;
+        _footerPanel.Visible = true;
         _statusTimer.Stop();
-        if (!isError && !_btnReconnect.Visible && !_isSearchingMatch && !_isReadyCheckRoom)
+        if (!_isSearchingMatch && !_isReadyCheckRoom && !_btnReconnect.Visible)
             _statusTimer.Start();
-    }
-
-    private async Task HandleLogoutAsync(Button btnLogout)
-    {
-        var confirm = MessageBox.Show(
-            "Bạn có chắc chắn muốn đăng xuất khỏi tài khoản hiện tại?",
-            "Xác nhận đăng xuất",
-            MessageBoxButtons.YesNo,
-            MessageBoxIcon.Question);
-
-        if (confirm != DialogResult.Yes)
-            return;
-
-        _voluntaryLogout = true;
-        await CancelMatchQuietlyIfNeededAsync();
-        btnLogout.Enabled = false;
-
-        try
-        {
-            if (SessionManager.Client != null)
-                await SessionManager.Client.LogoutAsync();
-        }
-        catch
-        {
-            // Bỏ qua lỗi mạng nếu server đã ngắt kết nối từ trước
-        }
-        finally
-        {
-            _firebaseAuth.SignOut();
-            SessionManager.Clear();
-        }
-
-        DialogResult = DialogResult.Retry;
-        Close();
     }
 
     private void LobbyForm_Load(object sender, EventArgs e)

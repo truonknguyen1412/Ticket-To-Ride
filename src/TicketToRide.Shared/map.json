@@ -1,224 +1,228 @@
 {
-  "mapVersion": "2.1",
+  "mapVersion": "1.0",
   "cities": [
     {
-      "cityCode": "CAMAU",
-      "name": "Cà Mau",
-      "x": 350,
-      "y": 1190
-    },
-    {
-      "cityCode": "CANTHO",
-      "name": "Cần Thơ",
-      "x": 430,
-      "y": 1150
-    },
-    {
-      "cityCode": "DALAT",
-      "name": "Đà Lạt",
-      "x": 520,
-      "y": 970
-    },
-    {
-      "cityCode": "DANANG",
-      "name": "Đà Nẵng",
-      "x": 650,
-      "y": 650
-    },
-    {
-      "cityCode": "GIALAI",
-      "name": "Gia Lai (Pleiku)",
-      "x": 440,
-      "y": 800
+      "cityCode": "SAPA",
+      "name": "Sa Pa",
+      "x": 365,
+      "y": 55
     },
     {
       "cityCode": "HAGIANG",
       "name": "Hà Giang",
-      "x": 520,
-      "y": 35
+      "x": 455,
+      "y": 45
     },
     {
-      "cityCode": "HAIPHONG",
-      "name": "Hải Phòng",
-      "x": 700,
-      "y": 240
+      "cityCode": "CAOBANG",
+      "name": "Cao Bằng",
+      "x": 535,
+      "y": 55
     },
     {
       "cityCode": "HANOI",
       "name": "Hà Nội",
-      "x": 570,
-      "y": 230
+      "x": 455,
+      "y": 115
     },
     {
-      "cityCode": "HOIAN",
-      "name": "Hội An",
-      "x": 690,
-      "y": 685
+      "cityCode": "HAIPHONG",
+      "name": "Hải Phòng",
+      "x": 535,
+      "y": 125
     },
     {
-      "cityCode": "HUE",
-      "name": "Huế",
-      "x": 560,
-      "y": 600
-    },
-    {
-      "cityCode": "LYSON",
-      "name": "Đảo Lý Sơn",
-      "x": 790,
-      "y": 770
-    },
-    {
-      "cityCode": "MOCHAU",
-      "name": "Mộc Châu",
-      "x": 420,
-      "y": 170
-    },
-    {
-      "cityCode": "NHATRANG",
-      "name": "Nha Trang",
-      "x": 700,
-      "y": 910
+      "cityCode": "HALONG",
+      "name": "Hạ Long",
+      "x": 595,
+      "y": 105
     },
     {
       "cityCode": "NINHBINH",
       "name": "Ninh Bình",
-      "x": 550,
-      "y": 300
+      "x": 465,
+      "y": 165
     },
     {
-      "cityCode": "PHANTHIET",
-      "name": "Phan Thiết",
-      "x": 700,
-      "y": 1030
+      "cityCode": "VINH",
+      "name": "Vinh",
+      "x": 465,
+      "y": 225
     },
     {
-      "cityCode": "PHONGNHA",
-      "name": "Phong Nha",
-      "x": 600,
-      "y": 470
+      "cityCode": "DONGHOI",
+      "name": "Đồng Hới",
+      "x": 505,
+      "y": 280
     },
     {
-      "cityCode": "PHUQUOC",
-      "name": "Phú Quốc",
-      "x": 190,
-      "y": 1100
+      "cityCode": "HUE",
+      "name": "Huế",
+      "x": 555,
+      "y": 325
+    },
+    {
+      "cityCode": "DANANG",
+      "name": "Đà Nẵng",
+      "x": 605,
+      "y": 355
     },
     {
       "cityCode": "QUANGNGAI",
       "name": "Quảng Ngãi",
-      "x": 620,
-      "y": 755
+      "x": 625,
+      "y": 405
     },
     {
-      "cityCode": "QUANGTRI",
-      "name": "Quảng Trị",
-      "x": 490,
-      "y": 520
+      "cityCode": "KONTUM",
+      "name": "Kon Tum",
+      "x": 565,
+      "y": 425
     },
     {
-      "cityCode": "SAPA",
-      "name": "Sa Pa",
-      "x": 330,
-      "y": 90
+      "cityCode": "QUYNHON",
+      "name": "Quy Nhơn",
+      "x": 635,
+      "y": 460
     },
     {
-      "cityCode": "TAYNINH",
-      "name": "Tây Ninh",
-      "x": 370,
-      "y": 1070
+      "cityCode": "PLEIKU",
+      "name": "Pleiku",
+      "x": 565,
+      "y": 475
     },
     {
-      "cityCode": "THANHHOA",
-      "name": "Thanh Hóa",
-      "x": 480,
-      "y": 370
+      "cityCode": "BUONMATHUOT",
+      "name": "Buôn Ma Thuột",
+      "x": 565,
+      "y": 515
     },
     {
-      "cityCode": "TPHCM",
+      "cityCode": "NHATRANG",
+      "name": "Nha Trang",
+      "x": 635,
+      "y": 525
+    },
+    {
+      "cityCode": "DALAT",
+      "name": "Đà Lạt",
+      "x": 575,
+      "y": 560
+    },
+    {
+      "cityCode": "PHANTHIET",
+      "name": "Phan Thiết",
+      "x": 630,
+      "y": 605
+    },
+    {
+      "cityCode": "HCM",
       "name": "TP. Hồ Chí Minh",
-      "x": 540,
-      "y": 1080
+      "x": 525,
+      "y": 600
     },
     {
-      "cityCode": "TUYHOA",
-      "name": "Tuy Hòa",
-      "x": 640,
-      "y": 850
+      "cityCode": "CANTHO",
+      "name": "Cần Thơ",
+      "x": 475,
+      "y": 645
     },
     {
-      "cityCode": "VUNGTAU",
-      "name": "Vũng Tàu",
-      "x": 660,
-      "y": 1120
+      "cityCode": "CAMAU",
+      "name": "Cà Mau",
+      "x": 425,
+      "y": 675
+    },
+    {
+      "cityCode": "PHUQUOC",
+      "name": "Phú Quốc",
+      "x": 375,
+      "y": 625
     }
   ],
   "routes": [
     {
       "routeCode": "R01",
-      "cityACode": "HAGIANG",
-      "cityBCode": "SAPA",
-      "parallelIndex": 1,
-      "routeLength": 5,
-      "colorCode": "ORANGE"
+      "cityACode": "SAPA",
+      "cityBCode": "HAGIANG",
+      "parallelIndex": 0,
+      "routeLength": 3,
+      "colorCode": "Green"
     },
     {
       "routeCode": "R02",
-      "cityACode": "MOCHAU",
-      "cityBCode": "SAPA",
-      "parallelIndex": 1,
-      "routeLength": 3,
-      "colorCode": "RED"
+      "cityACode": "SAPA",
+      "cityBCode": "HANOI",
+      "parallelIndex": 0,
+      "routeLength": 4,
+      "colorCode": "Red"
     },
     {
       "routeCode": "R03",
-      "cityACode": "HANOI",
-      "cityBCode": "SAPA",
-      "parallelIndex": 1,
-      "routeLength": 6,
-      "colorCode": "BLUE"
+      "cityACode": "HAGIANG",
+      "cityBCode": "CAOBANG",
+      "parallelIndex": 0,
+      "routeLength": 3,
+      "colorCode": "Yellow"
     },
     {
       "routeCode": "R04",
       "cityACode": "HAGIANG",
       "cityBCode": "HANOI",
-      "parallelIndex": 1,
-      "routeLength": 5,
-      "colorCode": "WHITE"
+      "parallelIndex": 0,
+      "routeLength": 3,
+      "colorCode": "Blue"
     },
     {
       "routeCode": "R05",
-      "cityACode": "HANOI",
-      "cityBCode": "MOCHAU",
-      "parallelIndex": 1,
+      "cityACode": "CAOBANG",
+      "cityBCode": "HANOI",
+      "parallelIndex": 0,
       "routeLength": 4,
-      "colorCode": "YELLOW"
+      "colorCode": "Orange"
     },
     {
       "routeCode": "R06",
-      "cityACode": "MOCHAU",
-      "cityBCode": "THANHHOA",
-      "parallelIndex": 1,
-      "routeLength": 5,
-      "colorCode": "BLACK"
+      "cityACode": "CAOBANG",
+      "cityBCode": "HALONG",
+      "parallelIndex": 0,
+      "routeLength": 4,
+      "colorCode": "White"
     },
     {
-      "routeCode": "R07",
-      "cityACode": "HAIPHONG",
-      "cityBCode": "HANOI",
+      "routeCode": "R07_A",
+      "cityACode": "HANOI",
+      "cityBCode": "HAIPHONG",
+      "parallelIndex": 0,
+      "routeLength": 2,
+      "colorCode": "Yellow"
+    },
+    {
+      "routeCode": "R07_B",
+      "cityACode": "HANOI",
+      "cityBCode": "HAIPHONG",
       "parallelIndex": 1,
-      "routeLength": 3,
-      "colorCode": "GREEN"
+      "routeLength": 2,
+      "colorCode": "Pink"
     },
     {
       "routeCode": "R08",
       "cityACode": "HAIPHONG",
-      "cityBCode": "HANOI",
-      "parallelIndex": 2,
-      "routeLength": 3,
-      "colorCode": "PINK"
+      "cityBCode": "HALONG",
+      "parallelIndex": 0,
+      "routeLength": 2,
+      "colorCode": "Blue"
     },
     {
-      "routeCode": "R09",
+      "routeCode": "R09_A",
+      "cityACode": "HANOI",
+      "cityBCode": "NINHBINH",
+      "parallelIndex": 0,
+      "routeLength": 2,
+      "colorCode": "Black"
+    },
+    {
+      "routeCode": "R09_B",
       "cityACode": "HANOI",
       "cityBCode": "NINHBINH",
       "parallelIndex": 1,
@@ -227,741 +231,389 @@
     },
     {
       "routeCode": "R10",
-      "cityACode": "HANOI",
-      "cityBCode": "NINHBINH",
-      "parallelIndex": 2,
-      "routeLength": 2,
-      "colorCode": "RED"
-    },
-    {
-      "routeCode": "R11",
       "cityACode": "HAIPHONG",
       "cityBCode": "NINHBINH",
+      "parallelIndex": 0,
+      "routeLength": 2,
+      "colorCode": "Green"
+    },
+    {
+      "routeCode": "R11_A",
+      "cityACode": "NINHBINH",
+      "cityBCode": "VINH",
+      "parallelIndex": 0,
+      "routeLength": 3,
+      "colorCode": "Red"
+    },
+    {
+      "routeCode": "R11_B",
+      "cityACode": "NINHBINH",
+      "cityBCode": "VINH",
       "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "YELLOW"
+      "routeLength": 3,
+      "colorCode": "White"
     },
     {
       "routeCode": "R12",
-      "cityACode": "NINHBINH",
-      "cityBCode": "THANHHOA",
-      "parallelIndex": 1,
-      "routeLength": 2,
-      "colorCode": null
+      "cityACode": "VINH",
+      "cityBCode": "DONGHOI",
+      "parallelIndex": 0,
+      "routeLength": 3,
+      "colorCode": "Orange"
     },
     {
       "routeCode": "R13",
-      "cityACode": "PHONGNHA",
-      "cityBCode": "THANHHOA",
-      "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "PINK"
+      "cityACode": "DONGHOI",
+      "cityBCode": "HUE",
+      "parallelIndex": 0,
+      "routeLength": 3,
+      "colorCode": "Blue"
     },
     {
-      "routeCode": "R14",
-      "cityACode": "PHONGNHA",
-      "cityBCode": "QUANGTRI",
+      "routeCode": "R14_A",
+      "cityACode": "HUE",
+      "cityBCode": "DANANG",
+      "parallelIndex": 0,
+      "routeLength": 2,
+      "colorCode": "Green"
+    },
+    {
+      "routeCode": "R14_B",
+      "cityACode": "HUE",
+      "cityBCode": "DANANG",
       "parallelIndex": 1,
-      "routeLength": 3,
-      "colorCode": "GREEN"
+      "routeLength": 2,
+      "colorCode": null
     },
     {
       "routeCode": "R15",
-      "cityACode": "HUE",
-      "cityBCode": "PHONGNHA",
-      "parallelIndex": 1,
+      "cityACode": "DANANG",
+      "cityBCode": "KONTUM",
+      "parallelIndex": 0,
       "routeLength": 3,
-      "colorCode": null
+      "colorCode": "Yellow"
     },
     {
       "routeCode": "R16",
-      "cityACode": "HUE",
-      "cityBCode": "QUANGTRI",
-      "parallelIndex": 1,
-      "routeLength": 3,
-      "colorCode": "BLACK"
+      "cityACode": "DANANG",
+      "cityBCode": "QUANGNGAI",
+      "parallelIndex": 0,
+      "routeLength": 2,
+      "colorCode": "Pink"
     },
     {
       "routeCode": "R17",
-      "cityACode": "DANANG",
-      "cityBCode": "HUE",
-      "parallelIndex": 1,
+      "cityACode": "QUANGNGAI",
+      "cityBCode": "KONTUM",
+      "parallelIndex": 0,
       "routeLength": 2,
-      "colorCode": null
+      "colorCode": "Black"
     },
     {
       "routeCode": "R18",
-      "cityACode": "DANANG",
-      "cityBCode": "HUE",
-      "parallelIndex": 2,
-      "routeLength": 2,
-      "colorCode": "ORANGE"
+      "cityACode": "QUANGNGAI",
+      "cityBCode": "QUYNHON",
+      "parallelIndex": 0,
+      "routeLength": 3,
+      "colorCode": "Red"
     },
     {
       "routeCode": "R19",
-      "cityACode": "DANANG",
-      "cityBCode": "HOIAN",
-      "parallelIndex": 1,
+      "cityACode": "KONTUM",
+      "cityBCode": "PLEIKU",
+      "parallelIndex": 0,
       "routeLength": 1,
       "colorCode": null
     },
     {
       "routeCode": "R20",
-      "cityACode": "DANANG",
-      "cityBCode": "HOIAN",
-      "parallelIndex": 2,
-      "routeLength": 1,
-      "colorCode": "WHITE"
+      "cityACode": "PLEIKU",
+      "cityBCode": "QUYNHON",
+      "parallelIndex": 0,
+      "routeLength": 3,
+      "colorCode": "White"
     },
     {
       "routeCode": "R21",
-      "cityACode": "HOIAN",
-      "cityBCode": "QUANGNGAI",
-      "parallelIndex": 1,
-      "routeLength": 2,
-      "colorCode": null
+      "cityACode": "PLEIKU",
+      "cityBCode": "BUONMATHUOT",
+      "parallelIndex": 0,
+      "routeLength": 3,
+      "colorCode": "Green"
     },
     {
       "routeCode": "R22",
-      "cityACode": "DANANG",
-      "cityBCode": "QUANGNGAI",
-      "parallelIndex": 1,
+      "cityACode": "QUYNHON",
+      "cityBCode": "NHATRANG",
+      "parallelIndex": 0,
       "routeLength": 3,
-      "colorCode": "RED"
+      "colorCode": "Orange"
     },
     {
       "routeCode": "R23",
-      "cityACode": "LYSON",
-      "cityBCode": "QUANGNGAI",
-      "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "WHITE"
+      "cityACode": "BUONMATHUOT",
+      "cityBCode": "NHATRANG",
+      "parallelIndex": 0,
+      "routeLength": 3,
+      "colorCode": "Pink"
     },
     {
       "routeCode": "R24",
-      "cityACode": "LYSON",
-      "cityBCode": "TUYHOA",
-      "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "GREEN"
+      "cityACode": "BUONMATHUOT",
+      "cityBCode": "DALAT",
+      "parallelIndex": 0,
+      "routeLength": 2,
+      "colorCode": "Blue"
     },
     {
       "routeCode": "R25",
-      "cityACode": "QUANGNGAI",
-      "cityBCode": "TUYHOA",
-      "parallelIndex": 1,
-      "routeLength": 2,
-      "colorCode": null
+      "cityACode": "BUONMATHUOT",
+      "cityBCode": "HCM",
+      "parallelIndex": 0,
+      "routeLength": 4,
+      "colorCode": "Black"
     },
     {
       "routeCode": "R26",
-      "cityACode": "GIALAI",
-      "cityBCode": "QUANGNGAI",
-      "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "BLUE"
+      "cityACode": "NHATRANG",
+      "cityBCode": "DALAT",
+      "parallelIndex": 0,
+      "routeLength": 2,
+      "colorCode": "Yellow"
     },
     {
       "routeCode": "R27",
-      "cityACode": "GIALAI",
-      "cityBCode": "TUYHOA",
-      "parallelIndex": 1,
-      "routeLength": 5,
-      "colorCode": "ORANGE"
+      "cityACode": "NHATRANG",
+      "cityBCode": "PHANTHIET",
+      "parallelIndex": 0,
+      "routeLength": 3,
+      "colorCode": "White"
     },
     {
-      "routeCode": "R28",
+      "routeCode": "R28_A",
       "cityACode": "DALAT",
-      "cityBCode": "GIALAI",
+      "cityBCode": "HCM",
+      "parallelIndex": 0,
+      "routeLength": 3,
+      "colorCode": "Red"
+    },
+    {
+      "routeCode": "R28_B",
+      "cityACode": "DALAT",
+      "cityBCode": "HCM",
       "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "PINK"
+      "routeLength": 3,
+      "colorCode": null
     },
     {
       "routeCode": "R29",
-      "cityACode": "NHATRANG",
-      "cityBCode": "TUYHOA",
-      "parallelIndex": 1,
-      "routeLength": 2,
-      "colorCode": null
-    },
-    {
-      "routeCode": "R30",
-      "cityACode": "NHATRANG",
-      "cityBCode": "TUYHOA",
-      "parallelIndex": 2,
-      "routeLength": 2,
-      "colorCode": "YELLOW"
-    },
-    {
-      "routeCode": "R31",
-      "cityACode": "DALAT",
-      "cityBCode": "NHATRANG",
-      "parallelIndex": 1,
-      "routeLength": 5,
-      "colorCode": "RED"
-    },
-    {
-      "routeCode": "R32",
-      "cityACode": "NHATRANG",
-      "cityBCode": "PHANTHIET",
-      "parallelIndex": 1,
-      "routeLength": 3,
-      "colorCode": "BLACK"
-    },
-    {
-      "routeCode": "R33",
       "cityACode": "DALAT",
       "cityBCode": "PHANTHIET",
-      "parallelIndex": 1,
-      "routeLength": 5,
-      "colorCode": "BLUE"
-    },
-    {
-      "routeCode": "R34",
-      "cityACode": "DALAT",
-      "cityBCode": "TPHCM",
-      "parallelIndex": 1,
-      "routeLength": 3,
-      "colorCode": "YELLOW"
-    },
-    {
-      "routeCode": "R35",
-      "cityACode": "PHANTHIET",
-      "cityBCode": "VUNGTAU",
-      "parallelIndex": 1,
+      "parallelIndex": 0,
       "routeLength": 2,
-      "colorCode": null
+      "colorCode": "Green"
     },
     {
-      "routeCode": "R36",
+      "routeCode": "R30_A",
       "cityACode": "PHANTHIET",
-      "cityBCode": "TPHCM",
-      "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "GREEN"
+      "cityBCode": "HCM",
+      "parallelIndex": 0,
+      "routeLength": 3,
+      "colorCode": "Orange"
     },
     {
-      "routeCode": "R37",
-      "cityACode": "TPHCM",
-      "cityBCode": "VUNGTAU",
+      "routeCode": "R30_B",
+      "cityACode": "PHANTHIET",
+      "cityBCode": "HCM",
       "parallelIndex": 1,
       "routeLength": 3,
-      "colorCode": "WHITE"
+      "colorCode": "Blue"
     },
     {
-      "routeCode": "R38",
-      "cityACode": "TPHCM",
-      "cityBCode": "VUNGTAU",
-      "parallelIndex": 2,
-      "routeLength": 3,
-      "colorCode": "BLACK"
+      "routeCode": "R31_A",
+      "cityACode": "HCM",
+      "cityBCode": "CANTHO",
+      "parallelIndex": 0,
+      "routeLength": 2,
+      "colorCode": "Pink"
     },
     {
-      "routeCode": "R39",
-      "cityACode": "TAYNINH",
-      "cityBCode": "TPHCM",
-      "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "PINK"
-    },
-    {
-      "routeCode": "R40",
-      "cityACode": "CANTHO",
-      "cityBCode": "TPHCM",
-      "parallelIndex": 1,
-      "routeLength": 3,
-      "colorCode": "ORANGE"
-    },
-    {
-      "routeCode": "R41",
-      "cityACode": "CANTHO",
-      "cityBCode": "TPHCM",
-      "parallelIndex": 2,
-      "routeLength": 3,
-      "colorCode": "RED"
-    },
-    {
-      "routeCode": "R42",
-      "cityACode": "DALAT",
-      "cityBCode": "TAYNINH",
-      "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "WHITE"
-    },
-    {
-      "routeCode": "R43",
-      "cityACode": "CAMAU",
+      "routeCode": "R31_B",
+      "cityACode": "HCM",
       "cityBCode": "CANTHO",
       "parallelIndex": 1,
       "routeLength": 2,
       "colorCode": null
     },
     {
-      "routeCode": "R44",
+      "routeCode": "R32",
       "cityACode": "CANTHO",
-      "cityBCode": "PHUQUOC",
-      "parallelIndex": 1,
-      "routeLength": 6,
-      "colorCode": "YELLOW"
+      "cityBCode": "CAMAU",
+      "parallelIndex": 0,
+      "routeLength": 3,
+      "colorCode": "Yellow"
     },
     {
-      "routeCode": "R45",
+      "routeCode": "R33",
+      "cityACode": "CANTHO",
+      "cityBCode": "PHUQUOC",
+      "parallelIndex": 0,
+      "routeLength": 4,
+      "colorCode": "Black"
+    },
+    {
+      "routeCode": "R34",
       "cityACode": "CAMAU",
       "cityBCode": "PHUQUOC",
-      "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "GREEN"
-    },
-    {
-      "routeCode": "R46",
-      "cityACode": "CANTHO",
-      "cityBCode": "VUNGTAU",
-      "parallelIndex": 1,
-      "routeLength": 6,
-      "colorCode": "PINK"
-    },
-    {
-      "routeCode": "R47",
-      "cityACode": "HAGIANG",
-      "cityBCode": "MOCHAU",
-      "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "BLUE"
-    },
-    {
-      "routeCode": "R48",
-      "cityACode": "QUANGTRI",
-      "cityBCode": "THANHHOA",
-      "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "ORANGE"
-    },
-    {
-      "routeCode": "R49",
-      "cityACode": "CANTHO",
-      "cityBCode": "TAYNINH",
-      "parallelIndex": 1,
-      "routeLength": 2,
-      "colorCode": null
-    },
-    {
-      "routeCode": "R50",
-      "cityACode": "HOIAN",
-      "cityBCode": "LYSON",
-      "parallelIndex": 1,
+      "parallelIndex": 0,
       "routeLength": 3,
-      "colorCode": "BLACK"
-    },
-    {
-      "routeCode": "R51",
-      "cityACode": "DALAT",
-      "cityBCode": "TUYHOA",
-      "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "BLACK"
-    },
-    {
-      "routeCode": "R52",
-      "cityACode": "PHUQUOC",
-      "cityBCode": "TPHCM",
-      "parallelIndex": 1,
-      "routeLength": 6,
-      "colorCode": "BLUE"
-    },
-    {
-      "routeCode": "R53",
-      "cityACode": "GIALAI",
-      "cityBCode": "NHATRANG",
-      "parallelIndex": 1,
-      "routeLength": 6,
-      "colorCode": "WHITE"
-    },
-    {
-      "routeCode": "R54",
-      "cityACode": "DANANG",
-      "cityBCode": "QUANGTRI",
-      "parallelIndex": 1,
-      "routeLength": 5,
-      "colorCode": "YELLOW"
-    },
-    {
-      "routeCode": "R55",
-      "cityACode": "HOIAN",
-      "cityBCode": "HUE",
-      "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "RED"
-    },
-    {
-      "routeCode": "R56",
-      "cityACode": "NINHBINH",
-      "cityBCode": "PHONGNHA",
-      "parallelIndex": 1,
-      "routeLength": 4,
-      "colorCode": "ORANGE"
+      "colorCode": null
     }
   ],
   "destinationTickets": [
     {
       "ticketCode": "T01",
-      "cityACode": "CANTHO",
-      "cityBCode": "DALAT",
-      "points": 6
+      "cityACode": "SAPA",
+      "cityBCode": "HALONG",
+      "points": 8
     },
     {
       "ticketCode": "T02",
-      "cityACode": "MOCHAU",
-      "cityBCode": "NINHBINH",
-      "points": 6
+      "cityACode": "HAGIANG",
+      "cityBCode": "VINH",
+      "points": 8
     },
     {
       "ticketCode": "T03",
-      "cityACode": "NINHBINH",
-      "cityBCode": "QUANGTRI",
+      "cityACode": "CAOBANG",
+      "cityBCode": "NINHBINH",
       "points": 6
     },
     {
       "ticketCode": "T04",
-      "cityACode": "PHANTHIET",
-      "cityBCode": "TUYHOA",
-      "points": 7
+      "cityACode": "HANOI",
+      "cityBCode": "HUE",
+      "points": 11
     },
     {
       "ticketCode": "T05",
-      "cityACode": "HOIAN",
-      "cityBCode": "PHONGNHA",
-      "points": 8
+      "cityACode": "HAIPHONG",
+      "cityBCode": "DANANG",
+      "points": 13
     },
     {
       "ticketCode": "T06",
-      "cityACode": "HUE",
-      "cityBCode": "LYSON",
-      "points": 8
+      "cityACode": "SAPA",
+      "cityBCode": "DANANG",
+      "points": 16
     },
     {
       "ticketCode": "T07",
-      "cityACode": "TPHCM",
-      "cityBCode": "TUYHOA",
-      "points": 8
+      "cityACode": "NINHBINH",
+      "cityBCode": "KONTUM",
+      "points": 14
     },
     {
       "ticketCode": "T08",
-      "cityACode": "DALAT",
-      "cityBCode": "HOIAN",
-      "points": 9
+      "cityACode": "VINH",
+      "cityBCode": "QUYNHON",
+      "points": 13
     },
     {
       "ticketCode": "T09",
-      "cityACode": "DANANG",
-      "cityBCode": "GIALAI",
-      "points": 9
+      "cityACode": "DONGHOI",
+      "cityBCode": "PLEIKU",
+      "points": 11
     },
     {
       "ticketCode": "T10",
-      "cityACode": "HAGIANG",
-      "cityBCode": "NINHBINH",
-      "points": 9
+      "cityACode": "HUE",
+      "cityBCode": "NHATRANG",
+      "points": 12
     },
     {
       "ticketCode": "T11",
-      "cityACode": "HAGIANG",
-      "cityBCode": "THANHHOA",
-      "points": 9
+      "cityACode": "DANANG",
+      "cityBCode": "DALAT",
+      "points": 12
     },
     {
       "ticketCode": "T12",
-      "cityACode": "HAIPHONG",
-      "cityBCode": "PHONGNHA",
-      "points": 9
+      "cityACode": "QUANGNGAI",
+      "cityBCode": "HCM",
+      "points": 13
     },
     {
       "ticketCode": "T13",
-      "cityACode": "HOIAN",
-      "cityBCode": "NHATRANG",
-      "points": 9
+      "cityACode": "KONTUM",
+      "cityBCode": "PHANTHIET",
+      "points": 10
     },
     {
       "ticketCode": "T14",
-      "cityACode": "SAPA",
-      "cityBCode": "THANHHOA",
-      "points": 9
+      "cityACode": "PLEIKU",
+      "cityBCode": "CANTHO",
+      "points": 11
     },
     {
       "ticketCode": "T15",
-      "cityACode": "TUYHOA",
-      "cityBCode": "VUNGTAU",
+      "cityACode": "QUYNHON",
+      "cityBCode": "HCM",
       "points": 9
     },
     {
       "ticketCode": "T16",
-      "cityACode": "CAMAU",
-      "cityBCode": "DALAT",
+      "cityACode": "BUONMATHUOT",
+      "cityBCode": "PHUQUOC",
       "points": 10
     },
     {
       "ticketCode": "T17",
-      "cityACode": "GIALAI",
-      "cityBCode": "VUNGTAU",
-      "points": 10
+      "cityACode": "NHATRANG",
+      "cityBCode": "CAMAU",
+      "points": 11
     },
     {
       "ticketCode": "T18",
-      "cityACode": "PHANTHIET",
-      "cityBCode": "QUANGNGAI",
-      "points": 10
+      "cityACode": "DALAT",
+      "cityBCode": "PHUQUOC",
+      "points": 9
     },
     {
       "ticketCode": "T19",
-      "cityACode": "CANTHO",
-      "cityBCode": "TUYHOA",
-      "points": 11
+      "cityACode": "HCM",
+      "cityBCode": "CAMAU",
+      "points": 5
     },
     {
       "ticketCode": "T20",
-      "cityACode": "GIALAI",
-      "cityBCode": "HUE",
-      "points": 11
+      "cityACode": "HANOI",
+      "cityBCode": "NHATRANG",
+      "points": 18
     },
     {
       "ticketCode": "T21",
-      "cityACode": "HAIPHONG",
-      "cityBCode": "SAPA",
-      "points": 11
+      "cityACode": "HANOI",
+      "cityBCode": "HCM",
+      "points": 20
     },
     {
       "ticketCode": "T22",
-      "cityACode": "QUANGNGAI",
-      "cityBCode": "VUNGTAU",
-      "points": 11
-    },
-    {
-      "ticketCode": "T23",
-      "cityACode": "DANANG",
-      "cityBCode": "PHANTHIET",
-      "points": 12
-    },
-    {
-      "ticketCode": "T24",
       "cityACode": "HAIPHONG",
-      "cityBCode": "HUE",
-      "points": 12
-    },
-    {
-      "ticketCode": "T25",
-      "cityACode": "HOIAN",
-      "cityBCode": "TPHCM",
-      "points": 12
-    },
-    {
-      "ticketCode": "T26",
-      "cityACode": "HUE",
-      "cityBCode": "NHATRANG",
-      "points": 12
-    },
-    {
-      "ticketCode": "T27",
-      "cityACode": "PHANTHIET",
-      "cityBCode": "PHUQUOC",
-      "points": 12
-    },
-    {
-      "ticketCode": "T28",
-      "cityACode": "QUANGNGAI",
-      "cityBCode": "TAYNINH",
-      "points": 12
-    },
-    {
-      "ticketCode": "T29",
-      "cityACode": "HAGIANG",
-      "cityBCode": "QUANGTRI",
-      "points": 13
-    },
-    {
-      "ticketCode": "T30",
-      "cityACode": "HOIAN",
-      "cityBCode": "VUNGTAU",
-      "points": 13
-    },
-    {
-      "ticketCode": "T31",
-      "cityACode": "NINHBINH",
-      "cityBCode": "QUANGNGAI",
-      "points": 13
-    },
-    {
-      "ticketCode": "T32",
-      "cityACode": "CAMAU",
-      "cityBCode": "GIALAI",
-      "points": 14
-    },
-    {
-      "ticketCode": "T33",
-      "cityACode": "CAMAU",
-      "cityBCode": "NHATRANG",
-      "points": 14
-    },
-    {
-      "ticketCode": "T34",
-      "cityACode": "HUE",
-      "cityBCode": "PHANTHIET",
-      "points": 14
-    },
-    {
-      "ticketCode": "T35",
-      "cityACode": "QUANGTRI",
-      "cityBCode": "SAPA",
-      "points": 14
-    },
-    {
-      "ticketCode": "T36",
-      "cityACode": "CANTHO",
-      "cityBCode": "HOIAN",
-      "points": 15
-    },
-    {
-      "ticketCode": "T37",
-      "cityACode": "CANTHO",
-      "cityBCode": "LYSON",
-      "points": 15
-    },
-    {
-      "ticketCode": "T38",
-      "cityACode": "HAGIANG",
-      "cityBCode": "HUE",
-      "points": 15
-    },
-    {
-      "ticketCode": "T39",
-      "cityACode": "LYSON",
-      "cityBCode": "THANHHOA",
-      "points": 15
-    },
-    {
-      "ticketCode": "T40",
-      "cityACode": "NHATRANG",
-      "cityBCode": "PHONGNHA",
-      "points": 15
-    },
-    {
-      "ticketCode": "T41",
-      "cityACode": "DALAT",
-      "cityBCode": "PHONGNHA",
-      "points": 16
-    },
-    {
-      "ticketCode": "T42",
-      "cityACode": "HANOI",
-      "cityBCode": "QUANGNGAI",
-      "points": 16
-    },
-    {
-      "ticketCode": "T43",
-      "cityACode": "DANANG",
-      "cityBCode": "SAPA",
-      "points": 17
-    },
-    {
-      "ticketCode": "T44",
-      "cityACode": "CAMAU",
-      "cityBCode": "HOIAN",
-      "points": 18
-    },
-    {
-      "ticketCode": "T45",
-      "cityACode": "CAMAU",
-      "cityBCode": "LYSON",
-      "points": 18
-    },
-    {
-      "ticketCode": "T46",
-      "cityACode": "NHATRANG",
-      "cityBCode": "NINHBINH",
-      "points": 19
-    },
-    {
-      "ticketCode": "T47",
-      "cityACode": "PHONGNHA",
-      "cityBCode": "TPHCM",
-      "points": 19
-    },
-    {
-      "ticketCode": "T48",
-      "cityACode": "LYSON",
-      "cityBCode": "MOCHAU",
-      "points": 20
-    },
-    {
-      "ticketCode": "T49",
-      "cityACode": "PHONGNHA",
-      "cityBCode": "TAYNINH",
-      "points": 20
-    },
-    {
-      "ticketCode": "T50",
-      "cityACode": "NINHBINH",
-      "cityBCode": "PHANTHIET",
+      "cityBCode": "CANTHO",
       "points": 21
     },
     {
-      "ticketCode": "T51",
-      "cityACode": "CANTHO",
-      "cityBCode": "PHONGNHA",
+      "ticketCode": "T23",
+      "cityACode": "SAPA",
+      "cityBCode": "HCM",
       "points": 22
     },
     {
-      "ticketCode": "T52",
-      "cityACode": "HUE",
-      "cityBCode": "PHUQUOC",
-      "points": 22
-    },
-    {
-      "ticketCode": "T53",
-      "cityACode": "HAIPHONG",
-      "cityBCode": "NHATRANG",
-      "points": 23
-    },
-    {
-      "ticketCode": "T54",
-      "cityACode": "NINHBINH",
-      "cityBCode": "VUNGTAU",
-      "points": 23
-    },
-    {
-      "ticketCode": "T55",
-      "cityACode": "TAYNINH",
-      "cityBCode": "THANHHOA",
-      "points": 24
-    },
-    {
-      "ticketCode": "T56",
-      "cityACode": "HANOI",
-      "cityBCode": "VUNGTAU",
-      "points": 25
-    },
-    {
-      "ticketCode": "T57",
-      "cityACode": "PHUQUOC",
-      "cityBCode": "QUANGTRI",
-      "points": 25
-    },
-    {
-      "ticketCode": "T58",
-      "cityACode": "MOCHAU",
-      "cityBCode": "TPHCM",
-      "points": 27
-    },
-    {
-      "ticketCode": "T59",
+      "ticketCode": "T24",
       "cityACode": "HAGIANG",
-      "cityBCode": "TPHCM",
-      "points": 29
-    },
-    {
-      "ticketCode": "T60",
-      "cityACode": "CAMAU",
-      "cityBCode": "HANOI",
-      "points": 30
+      "cityBCode": "CAMAU",
+      "points": 24
     }
   ]
 }

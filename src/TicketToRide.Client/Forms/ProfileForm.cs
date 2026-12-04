@@ -1,7 +1,7 @@
 ﻿using System.Drawing.Drawing2D;
 using TicketToRide.Client.Controls;
 using TicketToRide.Client.Utils;
-using TicketToRide.Shared.Models;
+using TicketToRide.ClientCore;
 
 namespace TicketToRide.Client.Forms;
 
@@ -10,13 +10,18 @@ public record MatchRow(bool Won, string Mode, string Place, string Points, strin
 
 public class ProfileForm : Form
 {
+    private readonly GameClient? _client;
     private Label _lblRank = null!;
     private Label _lblTier = null!;
     private Label _lblRep = null!;
     private Panel _historyHost = null!;
 
-    public ProfileForm()
+    public ProfileForm() : this(TryGetSessionClient()) { }
+
+    public ProfileForm(GameClient? client)
     {
+        _client = client ?? TryGetSessionClient();
+
         Text = "Hồ sơ người chơi";
         ClientSize = new Size(520, 640);
         StartPosition = FormStartPosition.CenterParent;
@@ -27,7 +32,7 @@ public class ProfileForm : Form
         BackColor = Theme.Cream;
         Font = Theme.Body(10F);
 
-        var username = SessionManager.DisplayName ?? "Người chơi";
+        var username = _client?.PlayerName ?? SessionManager.DisplayName ?? "Người chơi";
         var email = SessionManager.Email ?? "";
 
         // ---- Header: avatar + tên + email ----
@@ -69,7 +74,7 @@ public class ProfileForm : Form
         for (int i = 0; i < 3; i++)
             stats.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33F));
         stats.Controls.Add(MakeStatBox("ĐIỂM HẠNG", out _lblRank, 20F), 0, 0);
-        stats.Controls.Add(MakeStatBox("BẬC HẠNG", out _lblTier, 11F), 1, 0);
+        stats.Controls.Add(MakeStatBox("BẬC HẠNG", out _lblTier, 13F), 1, 0);
         stats.Controls.Add(MakeStatBox("UY TÍN", out _lblRep, 20F), 2, 0);
         statsHost.Controls.Add(stats);
 
@@ -96,7 +101,6 @@ public class ProfileForm : Form
 
         var track = new TrackStrip { Dock = DockStyle.Bottom };
 
-        // Thứ tự Add: Fill -> Bottom -> các Top (cái add sau nằm trên cùng)
         Controls.Add(_historyHost);
         Controls.Add(track);
         Controls.Add(lineHost);
@@ -107,52 +111,79 @@ public class ProfileForm : Form
         SetStats(null, null, null);
         SetHistory(Array.Empty<MatchRow>());
         Theme.FixTextRendering(this);
-        // Tải thống kê từ Server sau khi cửa sổ hồ sơ được hiển thị.
-        Shown += async (_, _) => await LoadProfileStatsAsync();
-    }
-    /// <summary>
-    /// Lấy thống kê tài khoản từ Server và hiển thị lên giao diện.
-    /// </summary>
-    private async Task LoadProfileStatsAsync()
-    {
-        var client = SessionManager.Client;
 
-        if (client == null)
+        Shown += async (_, _) => await LoadProfileFromServerAsync();
+    }
+
+    private static GameClient? TryGetSessionClient()
+    {
+        var t = typeof(SessionManager);
+        var prop = t.GetProperty("Client") ?? t.GetProperty("GameClient");
+        if (prop?.GetValue(null) is GameClient c1) return c1;
+        var field = t.GetField("Client") ?? t.GetField("GameClient");
+        if (field?.GetValue(null) is GameClient c2) return c2;
+        return null;
+    }
+
+    private async Task LoadProfileFromServerAsync()
+    {
+        if (_client == null)
+        {
+            SetStats(null, "Chưa kết nối", null);
             return;
+        }
 
         try
         {
-            // Lấy dữ liệu mới nhất từ Server.
-            var profile = await client.GetProfileStatsAsync();
+            _lblRank.Text = "...";
+            _lblTier.Text = "Đang tải...";
+            _lblRep.Text = "...";
 
-            // Dựa vào điểm Rank để xác định bậc Rank.
-            string tierName = RankRules.GetTierName(
-                profile.RankPoints
-            );
+            var stats = await _client.GetProfileStatsAsync();
+            if (IsDisposed) return;
 
-            // Hiển thị 3 thông tin lên giao diện.
-            SetStats(
-                profile.RankPoints,
-                tierName,
-                profile.Reputation
-            );
+            SetStats(stats.RankPoints, GetRankTier(stats.RankPoints), stats.Reputation);
+
+            if (stats.History != null && stats.History.Count > 0)
+            {
+                var rows = stats.History.Select(h =>
+                {
+                    bool won = h.Placement == 1;
+                    string place = $"Hạng {h.Placement}";
+                    string deltaText = h.RankPointsChange > 0
+                        ? $" (+{h.RankPointsChange})"
+                        : h.RankPointsChange < 0
+                            ? $" ({h.RankPointsChange})"
+                            : "";
+                    string points = $"{h.FinalScore}đ{deltaText}";
+                    string when = h.EndedAtUtc.HasValue
+                        ? h.EndedAtUtc.Value.ToLocalTime().ToString("dd/MM HH:mm")
+                        : "Vừa xong";
+                    return new MatchRow(won, h.Mode, place, points, when);
+                });
+                SetHistory(rows);
+            }
+            else
+            {
+                SetHistory(Array.Empty<MatchRow>());
+            }
         }
         catch (Exception ex)
         {
-            if (!IsDisposed)
-            {
-                _lblTier.Text = "Không tải được";
-
-                MessageBox.Show(
-                    this,
-                    $"Không thể tải thông tin hồ sơ từ máy chủ.\n\nChi tiết: {ex.Message}",
-                    "Lỗi tải hồ sơ",
-                    MessageBoxButtons.OK,
-                    MessageBoxIcon.Warning
-                );
-            }
+            if (IsDisposed) return;
+            SetStats(null, "Lỗi tải dữ liệu", null);
+            MessageBox.Show($"Không thể tải thông tin hồ sơ: {ex.Message}", "Hồ sơ người chơi");
         }
     }
+
+    private static string GetRankTier(int rankPoints) => rankPoints switch
+    {
+        >= 1500 => "Kim Cương",
+        >= 1200 => "Bạch Kim",
+        >= 900 => "Vàng",
+        >= 600 => "Bạc",
+        _ => "Đồng"
+    };
 
     /// <summary>Cập nhật 3 ô thống kê. Truyền null nếu chưa có dữ liệu.</summary>
     public void SetStats(int? rankPoints, string? tier, int? reputation)
@@ -183,7 +214,6 @@ public class ProfileForm : Form
         }
         else
         {
-            // Dock Top: add ngược để dòng đầu tiên nằm trên cùng
             for (int i = list.Count - 1; i >= 0; i--)
                 _historyHost.Controls.Add(BuildRow(list[i]));
         }

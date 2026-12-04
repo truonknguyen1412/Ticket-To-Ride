@@ -14,51 +14,52 @@ public class GameState
     public List<DestinationTicket> DestinationTicketDiscardPile { get; set; } = new();
     public Guid CurrentPlayerId { get; set; }
     public int TurnNumber { get; set; }
+    public int CardsDrawnThisTurn { get; set; }
+    public bool IsSetupPhase { get; set; } = true;
     public bool IsFinalRound { get; set; }
     public int RemainingFinalTurns { get; set; }
     public long StateVersion { get; set; }
-    public int CardsDrawnThisTurn { get; set; }
-    public int FinalRoundStartTurn { get; set; }
-
-    public bool IsSetupPhase => Players.Any(p => p.DestinationTickets.Count == 0);
 
     public Player GetCurrentPlayer() =>
         Players.First(p => p.MatchPlayerId == CurrentPlayerId);
 
-    /// <summary>Chuyển sang người kế tiếp, bỏ qua người đã rời trận.</summary>
     public void MoveToNextPlayer()
     {
         if (Players.Count == 0) return;
-        int idx = Players.FindIndex(p => p.MatchPlayerId == CurrentPlayerId);
-        for (int off = 1; off <= Players.Count; off++)
+
+        int currentIndex = Players.FindIndex(p => p.MatchPlayerId == CurrentPlayerId);
+        int startIndex = currentIndex >= 0 ? currentIndex : 0;
+
+        for (int step = 1; step <= Players.Count; step++)
         {
-            var next = Players[(idx + off) % Players.Count];
-            if (next.PlayerStatus != PlayerStatus.Left) { CurrentPlayerId = next.MatchPlayerId; return; }
+            int nextIndex = (startIndex + step) % Players.Count;
+            var candidate = Players[nextIndex];
+            if (candidate.PlayerStatus != PlayerStatus.Left)
+            {
+                CurrentPlayerId = candidate.MatchPlayerId;
+                if (nextIndex <= startIndex && TurnNumber > 0)
+                    TurnNumber++;
+                break;
+            }
         }
+
+        CardsDrawnThisTurn = 0;
+        if (IsFinalRound && RemainingFinalTurns > 0)
+            RemainingFinalTurns--;
     }
 
-    /// <summary>Bật vòng cuối: mọi người còn trong trận (kể cả người kích hoạt) chơi thêm một lượt.</summary>
+    public void EndTurn() => MoveToNextPlayer();
+
     public void StartFinalRound()
     {
         if (!IsFinalRound)
         {
             IsFinalRound = true;
-            RemainingFinalTurns = Players.Count(p => p.PlayerStatus != PlayerStatus.Left);
-            FinalRoundStartTurn = TurnNumber;
+            RemainingFinalTurns = Players.Count;
         }
     }
 
     public bool IsGameEnded() => IsFinalRound && RemainingFinalTurns <= 0;
 
     public void IncrementStateVersion() => StateVersion++;
-
-    /// <summary>Kết thúc lượt hiện tại. Lượt kích hoạt vòng cuối không bị trừ; các lượt sau đó mới trừ.</summary>
-    public void EndTurn()
-    {
-        if (IsFinalRound && TurnNumber > FinalRoundStartTurn) RemainingFinalTurns--;
-        CardsDrawnThisTurn = 0;
-        MoveToNextPlayer();
-        TurnNumber++;
-        IncrementStateVersion();
-    }
 }

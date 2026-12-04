@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Text;
 using TicketToRide.Shared.Models;
+
 namespace TicketToRide.Shared.GameLogic;
 
 public record PlayerResult(Guid MatchPlayerId, int RouteScore, int TicketBonus, int TicketPenalty,
@@ -41,20 +42,25 @@ public static class TicketRules
         if (player == null) return ActionResult.Fail("NOT_IN_MATCH", "Không phải người chơi trong ván");
         if (player.PendingTickets.Count == 0) return ActionResult.Fail("NO_PENDING_TICKETS", "Không có vé nào đang chờ chọn");
 
-        bool initial = player.DestinationTickets.Count == 0;
+        bool initial = gs.IsSetupPhase || player.DestinationTickets.Count == 0;
         if (!initial && gs.CurrentPlayerId != playerId) return ActionResult.Fail("NOT_YOUR_TURN", "Chưa tới lượt của bạn");
 
-        var keep = player.PendingTickets.Where(t => keepCodes.Contains(t.TicketCode)).ToList();
-        if (keepCodes.Distinct().Count() != keepCodes.Count || keep.Count != keepCodes.Count)
+        var keepSet = keepCodes.ToHashSet();
+        var keep = player.PendingTickets.Where(t => keepSet.Contains(t.TicketCode)).ToList();
+        if (keepSet.Count != keepCodes.Count || keep.Count != keepCodes.Count)
             return ActionResult.Fail("INVALID_TICKET", "Vé chọn không nằm trong số vé đang chờ");
         if (keep.Count < 1) return ActionResult.Fail("MUST_KEEP_ONE", "Phải giữ lại ít nhất 1 vé");
 
         foreach (var t in player.PendingTickets)
         {
-            if (keep.Contains(t)) player.AddDestinationTicket(t);
+            if (keepSet.Contains(t.TicketCode)) player.AddDestinationTicket(t);
             else gs.DestinationTicketDiscardPile.Add(t);
         }
         player.PendingTickets.Clear();
+
+        if (gs.IsSetupPhase && gs.Players.All(p => p.PendingTickets.Count == 0))
+            gs.IsSetupPhase = false;
+
         gs.IncrementStateVersion();
         if (initial) return new ActionResult(true);
         gs.EndTurn();

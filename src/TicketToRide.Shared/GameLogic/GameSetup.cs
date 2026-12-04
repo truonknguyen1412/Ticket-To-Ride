@@ -2,9 +2,8 @@
 using System.Collections.Generic;
 using System.Text;
 using TicketToRide.Shared.Models;
+
 namespace TicketToRide.Shared.GameLogic;
-
-
 
 /// <summary>Khởi tạo ván chơi theo luật mục 3. Không dính mạng/DB nên test được độc lập.</summary>
 public static class GameSetup
@@ -16,9 +15,14 @@ public static class GameSetup
         if (accountIds.Count < 2 || accountIds.Count > 4) throw new ArgumentException("Mỗi trận cần 2-4 người chơi");
         if (trainColors.Count < accountIds.Count) throw new ArgumentException("Thiếu màu tàu cho người chơi");
 
-        var gs = new GameState { MatchId = Guid.NewGuid(), TurnNumber = 1 };
+        var gs = new GameState
+        {
+            MatchId = Guid.NewGuid(),
+            TurnNumber = 1,
+            IsSetupPhase = true,
+            CardsDrawnThisTurn = 0
+        };
 
-        // Tuyến: sao chép từ map để mỗi ván có bản riêng (OwnerMatchPlayerId độc lập)
         gs.Routes = map.Routes.Select(r => new Route
         {
             RouteCode = r.RouteCode,
@@ -29,7 +33,6 @@ public static class GameSetup
             ColorCode = r.ColorCode,
         }).ToList();
 
-        // Bộ thẻ tàu: 8 màu x 12 + 14 đầu máy = 110 lá
         for (int i = 0; i < 12; i++)
             foreach (var c in CardColors)
                 gs.TrainCardDeck.Add(new TrainCard { CardId = Guid.NewGuid(), ColorCode = c });
@@ -37,7 +40,6 @@ public static class GameSetup
             gs.TrainCardDeck.Add(new TrainCard { CardId = Guid.NewGuid(), ColorCode = "LOCOMOTIVE", IsLocomotive = true });
         Shuffle(gs.TrainCardDeck, rng);
 
-        // Bộ vé nhiệm vụ
         gs.DestinationTicketDeck = map.DestinationTickets.Select(t => new DestinationTicket
         {
             TicketCode = t.TicketCode,
@@ -47,7 +49,6 @@ public static class GameSetup
         }).ToList();
         Shuffle(gs.DestinationTicketDeck, rng);
 
-        // Người chơi: 4 thẻ tàu, 3 vé đang chờ chọn (phải giữ ít nhất 1)
         for (int i = 0; i < accountIds.Count; i++)
         {
             var p = new Player
@@ -58,20 +59,23 @@ public static class GameSetup
                 TrainColor = trainColors[i],
                 JoinedAtUtc = DateTime.UtcNow,
             };
-            for (int k = 0; k < 4; k++) p.AddTrainCard(TakeTop(gs.TrainCardDeck));
-            for (int k = 0; k < 3; k++) p.PendingTickets.Add(TakeTop(gs.DestinationTicketDeck));
+            for (int k = 0; k < 4 && gs.TrainCardDeck.Count > 0; k++)
+                p.AddTrainCard(TakeTop(gs.TrainCardDeck));
+            for (int k = 0; k < 3 && gs.DestinationTicketDeck.Count > 0; k++)
+                p.PendingTickets.Add(TakeTop(gs.DestinationTicketDeck));
             gs.Players.Add(p);
         }
 
-        // 5 thẻ mở; nếu có từ 3 đầu máy trở lên thì bỏ hết, lật lại (mục 5)
+        int safety = 0;
         do
         {
             gs.TrainCardDiscardPile.AddRange(gs.FaceUpCards);
             gs.FaceUpCards.Clear();
-            for (int k = 0; k < 5; k++) gs.FaceUpCards.Add(TakeTop(gs.TrainCardDeck));
-        } while (gs.FaceUpCards.Count(c => c.IsLocomotive) >= 3);
+            for (int k = 0; k < 5 && gs.TrainCardDeck.Count > 0; k++)
+                gs.FaceUpCards.Add(TakeTop(gs.TrainCardDeck));
+            safety++;
+        } while (gs.FaceUpCards.Count(c => c.IsLocomotive) >= 3 && gs.TrainCardDeck.Count >= 5 && safety < 20);
 
-        // Người đi đầu: tạm chọn ngẫu nhiên (luật còn "CHỜ XÁC NHẬN")
         gs.CurrentPlayerId = gs.Players[rng.Next(gs.Players.Count)].MatchPlayerId;
         return gs;
     }

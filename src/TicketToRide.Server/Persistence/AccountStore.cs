@@ -2,6 +2,7 @@ using System.Data;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.SqlClient;
+using TicketToRide.Shared.Net;
 
 namespace TicketToRide.Server;
 
@@ -11,7 +12,7 @@ public sealed class AccountRecord
     public string Username { get; set; } = "";
     public string? PasswordHash { get; set; }
     public int Reputation { get; set; } = 100;
-    public int RankPoints { get; set; } = 0;
+    public int RankPoints { get; set; } = 100;
     public DateTime CreatedAtUtc { get; set; }
     public string Uid { get; set; } = "";          // localId của Firebase
     public string Email { get; set; } = "";
@@ -115,6 +116,45 @@ WHERE AccountId = @id";
         return await rd.ReadAsync(ct) ? ReadAccount(rd) : null;
     }
 
+    /// <summary>Lấy danh sách các trận đã đấu gần nhất của một tài khoản từ SQL Server.</summary>
+    public async Task<List<MatchHistoryItemPayload>> GetMatchHistoryAsync(Guid accountId, int limit = 20, CancellationToken ct = default)
+    {
+        EnsureReady();
+        var list = new List<MatchHistoryItemPayload>();
+        await using var cn = new SqlConnection(_connectionString);
+        await cn.OpenAsync(ct);
+
+        using var cmd = cn.CreateCommand();
+        cmd.CommandText = @"
+SELECT TOP (@limit)
+    mr.Placement,
+    mr.FinalScore,
+    mr.RankPointsChange,
+    m.EndedAtUtc
+FROM dbo.MatchResults mr
+INNER JOIN dbo.Matches m ON mr.MatchId = m.MatchId
+WHERE mr.AccountId = @accId
+ORDER BY COALESCE(m.EndedAtUtc, SYSUTCDATETIME()) DESC, mr.MatchId DESC";
+        cmd.Parameters.Add("@limit", SqlDbType.Int).Value = Math.Clamp(limit, 1, 50);
+        cmd.Parameters.Add("@accId", SqlDbType.UniqueIdentifier).Value = accountId;
+
+        using var rd = await cmd.ExecuteReaderAsync(ct);
+        while (await rd.ReadAsync(ct))
+        {
+            int placement = rd.GetInt32(0);
+            int finalScore = rd.GetInt32(1);
+            int rankDelta = rd.GetInt32(2);
+            DateTime? endedUtc = rd.IsDBNull(3)
+                ? null
+                : DateTime.SpecifyKind(rd.GetDateTime(3), DateTimeKind.Utc);
+
+            string mode = rankDelta != 0 ? "Đấu hạng" : "Đấu thường";
+            list.Add(new MatchHistoryItemPayload(placement, finalScore, rankDelta, mode, endedUtc));
+        }
+
+        return list;
+    }
+
     /// <summary>Đăng ký: thêm hồ sơ mới vào dbo.Accounts. Created = false nếu Uid đã tồn tại.</summary>
     public async Task<(bool Created, AccountRecord Record)> TryCreateAsync(
         string uid, string email, string username, CancellationToken ct = default)
@@ -137,7 +177,6 @@ WHERE AccountId = @id";
         }
         catch (SqlException ex) when (ex.Number == DuplicateKey || ex.Number == DuplicateIndex)
         {
-            // Nếu trùng Uid thì trả về hồ sơ cũ; nếu trùng Username (UQ_Accounts_Username) thì gắn thêm hậu tố ngẫu nhiên
             var existing = await SelectByUidAsync(cn, uid, ct);
             if (existing != null) return (false, existing);
 
@@ -173,7 +212,6 @@ WHERE AccountId = @id";
                 var existing = await SelectByUidAsync(cn, uid, ct);
                 if (existing != null) continue;
 
-                // Trùng Username (UQ_Accounts_Username) -> đổi tên dự phòng để không chặn đăng nhập
                 var uniqueName = MakeFallbackUsername(fallbackName);
                 var inserted = await InsertAccountAsync(cn, uid, email, uniqueName, utcNow, vnNow, ct);
                 return (inserted, true);
@@ -190,7 +228,7 @@ WHERE AccountId = @id";
 INSERT INTO dbo.Accounts (Username, PasswordHash, Reputation, RankPoints, CreatedAtUtc, Uid, Email, LastLoginVN, LoginCount, CreatedVN)
 OUTPUT inserted.AccountId, inserted.Username, inserted.PasswordHash, inserted.Reputation, inserted.RankPoints,
        inserted.CreatedAtUtc, inserted.Uid, inserted.Email, inserted.LastLoginVN, inserted.LoginCount, inserted.CreatedVN
-VALUES (@name, NULL, 100, 0, @utcNow, @uid, @email, @vnNow, 1, @vnNow)";
+VALUES (@name, NULL, 100, 100, @utcNow, @uid, @email, @vnNow, 1, @vnNow)";
         cmd.Parameters.Add("@name", SqlDbType.NVarChar, 50).Value = username;
         cmd.Parameters.Add("@utcNow", SqlDbType.DateTime2, 0).Value = utcNow;
         cmd.Parameters.Add("@uid", SqlDbType.NVarChar, 128).Value = uid;
@@ -316,7 +354,6 @@ WHEN NOT MATCHED THEN
 
     public async Task UpdateRoomStatusAsync(Guid roomId, string status, CancellationToken ct = default)
     {
-        // status hợp lệ theo CK_Rooms_Status: 'Waiting' | 'Playing' | 'Closed'
         EnsureReady();
         await using var cn = new SqlConnection(_connectionString);
         await cn.OpenAsync(ct);
@@ -414,7 +451,6 @@ VALUES
             await cmd.ExecuteNonQueryAsync(ct);
         }
 
-        // Cộng/trừ điểm Rank và Uy tín (Reputation giới hạn 0..100 theo CK_Accounts_Reputation)
         using (var cmdAcc = cn.CreateCommand())
         {
             cmdAcc.Transaction = tx;
@@ -438,7 +474,6 @@ WHERE AccountId = @accId";
 
     public async Task CompleteMatchAsync(Guid matchId, string status = "Completed", CancellationToken ct = default)
     {
-        // status hợp lệ theo CK_Matches_Status: 'InProgress' | 'Completed' | 'Abandoned' | 'RecoveryPending'
         EnsureReady();
         await using var cn = new SqlConnection(_connectionString);
         await cn.OpenAsync(ct);
@@ -456,7 +491,7 @@ WHERE AccountId = @accId";
         Guid matchId, long stateVersion, string snapshotJson, int schemaVersion = 1, CancellationToken ct = default)
     {
         EnsureReady();
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(snapshotJson)); // 32 bytes đúng CK_GameStateSnapshot_Hash
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(snapshotJson));
 
         await using var cn = new SqlConnection(_connectionString);
         await cn.OpenAsync(ct);
@@ -545,5 +580,38 @@ INNER JOIN dbo.CityMapPositions p ON c.CityCode = p.CityCode";
         while (await rd.ReadAsync(ct))
             list.Add(new DestinationTicketRow(rd.GetString(0), rd.GetString(1), rd.GetString(2), rd.GetInt32(3)));
         return list;
+    }
+
+    public async Task<int> GetMatchmakingPenaltySecondsAsync(Guid accountId, CancellationToken ct = default)
+    {
+        EnsureReady();
+        await using var cn = new SqlConnection(_connectionString);
+        await cn.OpenAsync(ct);
+
+        using var cmd = cn.CreateCommand();
+        cmd.CommandText = @"
+SELECT MatchmakingPenaltyRemainingSeconds
+FROM dbo.Accounts
+WHERE AccountId = @id";
+        cmd.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = accountId;
+
+        var val = await cmd.ExecuteScalarAsync(ct);
+        return val == null || val == DBNull.Value ? 0 : Math.Max(0, Convert.ToInt32(val));
+    }
+
+    public async Task SetMatchmakingPenaltySecondsAsync(Guid accountId, int remainingSeconds, CancellationToken ct = default)
+    {
+        EnsureReady();
+        await using var cn = new SqlConnection(_connectionString);
+        await cn.OpenAsync(ct);
+
+        using var cmd = cn.CreateCommand();
+        cmd.CommandText = @"
+UPDATE dbo.Accounts
+SET MatchmakingPenaltyRemainingSeconds = @sec
+WHERE AccountId = @id";
+        cmd.Parameters.Add("@id", SqlDbType.UniqueIdentifier).Value = accountId;
+        cmd.Parameters.Add("@sec", SqlDbType.Int).Value = Math.Max(0, remainingSeconds);
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 }
