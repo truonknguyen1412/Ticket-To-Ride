@@ -3,6 +3,9 @@ using System.Text.Json;
 using TicketToRide.ClientCore;
 using TicketToRide.Shared;
 using TicketToRide.Shared.Net;
+using TicketToRide.Shared.Models;
+using TicketToRide.Shared.GameLogic;
+using TicketToRide.Shared.Enums;
 
 // Cách dùng:
 //   auth  <host> <port> <firebaseApiKey> <email> <password> [username]
@@ -19,8 +22,10 @@ if (args.Length == 0 || args[0] is "-h" or "--help") { Usage(); return; }
 
 switch (args[0])
 {
+    case "logic": LogicScenario(args); break;
     case "auth": await AuthScenario(args); break;
     case "rooms": await RoomsScenario(args); break;
+    case "map": MapScenario(args); break;
     default: Usage(); break;
 }
 return;
@@ -200,10 +205,395 @@ async Task RoomsScenario(string[] a)
     await p3.DisconnectAsync();
     Console.WriteLine("Xong");
 }
+void MapScenario(string[] a)
+{
+    var m = MapData.Load(a.Length > 1 ? a[1] : null);
+    Section($"BẢN ĐỒ (version {m.MapVersion})");
+    var errs = MapValidator.Validate(m);
+    foreach (var e in errs) Console.WriteLine($"  [SAI]  {e}");
+    failed += errs.Count;
+    Console.WriteLine($"  {m.Cities.Count} thành phố, {m.Routes.Count} tuyến, " +
+        $"tổng {m.Routes.Sum(r => (int)r.RouteLength)} toa, " +
+        $"{m.Routes.Count(r => r.IsGrayRoute())} tuyến xám, " +
+        $"tổng điểm tuyến {MapValidator.TotalPoints(m)}");
+    if (errs.Count == 0) Console.WriteLine("  [DUNG] dữ liệu bản đồ hợp lệ");
+}
+void LogicScenario(string[] a)
+{
+    var map = MapData.Load(a.Length > 1 ? a[1] : null);
+    var ids = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
+    var gs = GameSetup.Create(map, ids, new[] { "Red", "Blue", "Green" }, new Random(1));
+    void Check(string what, bool ok) { Console.WriteLine($"  [{(ok ? "DUNG" : "SAI")}] {what}"); if (!ok) failed++; }
+    Section("KHỞI TẠO VÁN (3 người)");
+    Check("3 người chơi, mỗi người 4 thẻ", gs.Players.Count == 3 && gs.Players.All(p => p.HandCards.Count == 4));
+    Check("mỗi người có 3 vé chờ chọn", gs.Players.All(p => p.PendingTickets.Count == 3));
+    Check("5 thẻ mở, có dưới 3 đầu máy", gs.FaceUpCards.Count == 5 && gs.FaceUpCards.Count(c => c.IsLocomotive) < 3);
+    Check("chồng rút còn 110-12-5 = 93 (cộng chồng bỏ nếu lật lại)", gs.TrainCardDeck.Count + gs.TrainCardDiscardPile.Count == 93);
+    Check("chồng vé còn 60-9 = 51", gs.DestinationTicketDeck.Count == 51);
+    Check("56 tuyến, chưa tuyến nào có chủ", gs.Routes.Count == 56 && gs.Routes.All(r => !r.IsClaimed()));
+    Check("có người đi đầu hợp lệ", gs.Players.Any(p => p.MatchPlayerId == gs.CurrentPlayerId));
+    DrawChecks(gs, Check);
+    ClaimChecks(map, Check);
+    TicketChecks(map, Check);
+    EndGameChecks(map, Check);
+}
+void DrawChecks(GameState gs, Action<string, bool> check)
+{
+    var rng = new Random(2);
+    Section("LUẬT RÚT THẺ TÀU");
+    TrainCard Loco() => new TrainCard { CardId = Guid.NewGuid(), ColorCode = "LOCOMOTIVE", IsLocomotive = true };
+    foreach (var p in gs.Players) { p.DestinationTickets.Add(p.PendingTickets[0]); p.PendingTickets.Clear(); }
 
+    var first = gs.CurrentPlayerId;
+    var other = gs.Players.First(p => p.MatchPlayerId != first).MatchPlayerId;
+    check("người không có lượt bị từ chối", TrainCardRules.DrawFromDeck(gs, other, rng).ErrorCode == "NOT_YOUR_TURN");
+
+    var hand0 = gs.GetCurrentPlayer().HandCards.Count;
+    var r1 = TrainCardRules.DrawFromDeck(gs, first, rng);
+    check("rút lần 1 từ chồng: được, chưa hết lượt", r1.Ok && !r1.TurnEnded && gs.CardsDrawnThisTurn == 1);
+    var r2 = TrainCardRules.DrawFromDeck(gs, first, rng);
+    check("rút lần 2: hết lượt, đổi người, tay thêm 2 thẻ",
+        r2.Ok && r2.TurnEnded && gs.CurrentPlayerId != first && gs.CardsDrawnThisTurn == 0
+        && gs.Players.First(p => p.MatchPlayerId == first).HandCards.Count == hand0 + 2);
+
+    var cur = gs.CurrentPlayerId;
+    gs.FaceUpCards[0] = Loco();
+    var r3 = TrainCardRules.DrawFaceUp(gs, cur, 0, rng);
+    check("lấy đầu máy mở ở lần đầu: hết lượt ngay", r3.Ok && r3.TurnEnded && gs.CurrentPlayerId != cur);
+    check("thẻ mở vẫn đủ 5 lá", gs.FaceUpCards.Count == 5);
+
+    cur = gs.CurrentPlayerId;
+    gs.FaceUpCards[0] = Loco();
+    TrainCardRules.DrawFromDeck(gs, cur, rng);
+    var r4 = TrainCardRules.DrawFaceUp(gs, cur, 0, rng);
+    check("lần rút thứ hai không được lấy đầu máy mở", r4.ErrorCode == "LOCOMOTIVE_NOT_ALLOWED" && gs.CardsDrawnThisTurn == 1);
+    TrainCardRules.DrawFromDeck(gs, cur, rng);
+
+    for (int i = 0; i < 3; i++) gs.FaceUpCards[i] = Loco();
+    TrainCardRules.FixTooManyLocomotives(gs, rng);
+    check("thẻ mở có từ 3 đầu máy: lật lại 5 lá, dưới 3 đầu máy",
+        gs.FaceUpCards.Count == 5 && gs.FaceUpCards.Count(c => c.IsLocomotive) < 3);
+
+    cur = gs.CurrentPlayerId;
+    gs.TrainCardDiscardPile.AddRange(gs.TrainCardDeck);
+    gs.TrainCardDeck.Clear();
+    var total = gs.TrainCardDiscardPile.Count;
+    var r5 = TrainCardRules.DrawFromDeck(gs, cur, rng);
+    check("chồng rút hết: xáo chồng bỏ rồi rút được",
+        r5.Ok && gs.TrainCardDiscardPile.Count == 0 && gs.TrainCardDeck.Count == total - 1);
+    TrainCardRules.DrawFromDeck(gs, cur, rng);
+
+    cur = gs.CurrentPlayerId;
+    gs.TrainCardDeck.Clear();
+    gs.TrainCardDiscardPile.Clear();
+    check("hết sạch thẻ: báo NO_CARDS", TrainCardRules.DrawFromDeck(gs, cur, rng).ErrorCode == "NO_CARDS");
+}
+void ClaimChecks(MapData map, Action<string, bool> check)
+{
+    Section("LUẬT CHIẾM TUYẾN");
+    var rng = new Random(3);
+    TrainCard C(string col) => new TrainCard { CardId = Guid.NewGuid(), ColorCode = col, IsLocomotive = col == "LOCOMOTIVE" };
+    GameState NewGame(int n)
+    {
+        var g = GameSetup.Create(map, Enumerable.Range(0, n).Select(_ => Guid.NewGuid()).ToList(),
+            new[] { "Red", "Blue", "Green", "Yellow" }, rng);
+        foreach (var p in g.Players) { p.DestinationTickets.Add(p.PendingTickets[0]); p.PendingTickets.Clear(); }
+        return g;
+    }
+    void Hand(Player p, params string[] colors) { p.HandCards.Clear(); p.HandCards.AddRange(colors.Select(C)); }
+    List<Guid> Ids(Player p) => p.HandCards.Select(c => c.CardId).ToList();
+    bool Single(GameState g, Route r) => g.Routes.Count(x => x.CityACode == r.CityACode && x.CityBCode == r.CityBCode) == 1;
+    Route Gray(GameState g) => g.Routes.First(r => r.IsGrayRoute() && r.RouteLength >= 2 && Single(g, r));
+    string Col(Route r) => r.IsGrayRoute() ? "RED" : r.ColorCode!;
+    ActionResult ClaimWith(GameState g, Player p, Route r)
+    {
+        Hand(p, Enumerable.Repeat(Col(r), r.RouteLength).ToArray());
+        return RouteRules.TryClaim(g, p.MatchPlayerId, r.RouteCode, Ids(p));
+    }
+    (Route, Route) Dbl(GameState g)
+    {
+        var a = g.Routes.First(r => !Single(g, r) && r.ParallelIndex == 1);
+        return (a, g.Routes.First(r => r.CityACode == a.CityACode && r.CityBCode == a.CityBCode && r.ParallelIndex == 2));
+    }
+
+    // --- các ca lỗi ---
+    var g1 = NewGame(3);
+    var me = g1.GetCurrentPlayer();
+    var other = g1.Players.First(p => p != me);
+    var gray = Gray(g1);
+    var col = g1.Routes.First(r => !r.IsGrayRoute() && r.RouteLength >= 2 && Single(g1, r));
+    int L = gray.RouteLength;
+
+    Hand(me, Enumerable.Repeat("RED", L).ToArray());
+    check("người không có lượt bị từ chối", RouteRules.TryClaim(g1, other.MatchPlayerId, gray.RouteCode, Ids(me)).ErrorCode == "NOT_YOUR_TURN");
+    check("tuyến không tồn tại", RouteRules.TryClaim(g1, me.MatchPlayerId, "KHONG_CO", Ids(me)).ErrorCode == "ROUTE_NOT_FOUND");
+    check("thẻ không có trong tay", RouteRules.TryClaim(g1, me.MatchPlayerId, gray.RouteCode,
+        Enumerable.Range(0, L).Select(_ => Guid.NewGuid()).ToList()).ErrorCode == "CARDS_NOT_IN_HAND");
+    check("sai số lượng thẻ", RouteRules.TryClaim(g1, me.MatchPlayerId, gray.RouteCode, new List<Guid>()).ErrorCode == "INVALID_CARD_COUNT");
+
+    Hand(me, Enumerable.Repeat(col.ColorCode == "RED" ? "BLUE" : "RED", col.RouteLength).ToArray());
+    check("tuyến có màu: sai màu bị từ chối", RouteRules.TryClaim(g1, me.MatchPlayerId, col.RouteCode, Ids(me)).ErrorCode == "WRONG_COLOR");
+
+    Hand(me, new[] { "RED", "BLUE" }.Concat(Enumerable.Repeat("RED", L - 2)).ToArray());
+    check("tuyến xám: trộn 2 màu bị từ chối", RouteRules.TryClaim(g1, me.MatchPlayerId, gray.RouteCode, Ids(me)).ErrorCode == "MIXED_COLORS");
+
+    me.RemainingTrains = 1;
+    Hand(me, Enumerable.Repeat("RED", L).ToArray());
+    check("không đủ toa tàu", RouteRules.TryClaim(g1, me.MatchPlayerId, gray.RouteCode, Ids(me)).ErrorCode == "NOT_ENOUGH_TRAINS");
+    me.RemainingTrains = 45;
+
+    // --- chiếm thành công (đầu máy + 1 màu trên tuyến xám) ---
+    var score0 = me.RouteScore; var disc0 = g1.TrainCardDiscardPile.Count;
+    Hand(me, new[] { "LOCOMOTIVE" }.Concat(Enumerable.Repeat("BLUE", L - 1)).ToArray());
+    var ok = RouteRules.TryClaim(g1, me.MatchPlayerId, gray.RouteCode, Ids(me));
+    check("tuyến xám: đầu máy + 1 màu chiếm được, hết lượt",
+        ok.Ok && ok.TurnEnded && gray.OwnerMatchPlayerId == me.MatchPlayerId && g1.CurrentPlayerId != me.MatchPlayerId);
+    check("trừ toa, cộng điểm, thẻ sang chồng bỏ",
+        me.RemainingTrains == 45 - L && me.RouteScore == score0 + RouteRules.PointsFor(L)
+        && me.HandCards.Count == 0 && g1.TrainCardDiscardPile.Count == disc0 + L);
+    var next = g1.GetCurrentPlayer();
+    check("tuyến đã có chủ thì không chiếm được", ClaimWith(g1, next, gray).ErrorCode == "ROUTE_CLAIMED");
+
+    // --- tuyến đôi ---
+    var g3 = NewGame(3);
+    var m3 = g3.GetCurrentPlayer();
+    var (a3, b3) = Dbl(g3);
+    check("tuyến đôi: nhánh 1 chiếm được", ClaimWith(g3, m3, a3).Ok);
+    check("trận 3 người: nhánh 2 bị chặn", ClaimWith(g3, g3.GetCurrentPlayer(), b3).ErrorCode == "DOUBLE_ROUTE_BLOCKED");
+
+    var g4 = NewGame(4);
+    var m4 = g4.GetCurrentPlayer();
+    var (a4, b4) = Dbl(g4);
+    ClaimWith(g4, m4, a4);
+    g4.CurrentPlayerId = m4.MatchPlayerId;
+    check("trận 4 người: cùng một người không chiếm cả hai nhánh", ClaimWith(g4, m4, b4).ErrorCode == "DOUBLE_ROUTE_SAME_PLAYER");
+    var o4 = g4.Players.First(p => p != m4);
+    g4.CurrentPlayerId = o4.MatchPlayerId;
+    check("trận 4 người: người khác chiếm được nhánh 2", ClaimWith(g4, o4, b4).Ok);
+
+    // --- vòng cuối và rút dở lượt ---
+    var g5 = NewGame(3);
+    var m5 = g5.GetCurrentPlayer();
+    var gr5 = Gray(g5);
+    m5.RemainingTrains = gr5.RouteLength + 2;
+    ClaimWith(g5, m5, gr5);
+    check("còn 2 toa: bật vòng cuối", m5.RemainingTrains == 2 && g5.IsFinalRound);
+
+    var g6 = NewGame(3);
+    var m6 = g6.GetCurrentPlayer();
+    TrainCardRules.DrawFromDeck(g6, m6.MatchPlayerId, rng);
+    check("đã rút thẻ giữa lượt thì không chiếm tuyến được", ClaimWith(g6, m6, Gray(g6)).ErrorCode == "ACTION_ALREADY_TAKEN");
+}
+void TicketChecks(MapData map, Action<string, bool> check)
+{
+    Section("VÉ NHIỆM VỤ VÀ TÍNH ĐIỂM");
+    var rng = new Random(4);
+    GameState NewGame(int n) => GameSetup.Create(map, Enumerable.Range(0, n).Select(_ => Guid.NewGuid()).ToList(),
+        new[] { "Red", "Blue", "Green", "Yellow" }, rng);
+    Route Rt(GameState g, string a, string b, int i) =>
+        g.Routes.First(r => r.CityACode == a && r.CityBCode == b && r.ParallelIndex == i);
+
+    // --- chọn vé đầu ván ---
+    var g = NewGame(3);
+    var p0 = g.Players[0]; var p1 = g.Players[1]; var p2 = g.Players[2];
+    check("đầu ván là pha chọn vé: chưa được rút thẻ",
+        g.IsSetupPhase && TrainCardRules.DrawFromDeck(g, g.CurrentPlayerId, rng).ErrorCode == "SETUP_NOT_DONE");
+    check("giữ 0 vé bị từ chối", TicketRules.KeepTickets(g, p0.MatchPlayerId, new List<string>()).ErrorCode == "MUST_KEEP_ONE");
+    check("giữ vé không nằm trong 3 vé chờ bị từ chối",
+        TicketRules.KeepTickets(g, p0.MatchPlayerId, new List<string> { "KHONG_CO" }).ErrorCode == "INVALID_TICKET");
+    var k0 = TicketRules.KeepTickets(g, p0.MatchPlayerId, new List<string> { p0.PendingTickets[0].TicketCode });
+    check("giữ 1 vé: được, chưa hết lượt, 2 vé còn lại vào chồng bỏ",
+        k0.Ok && !k0.TurnEnded && p0.DestinationTickets.Count == 1 && p0.PendingTickets.Count == 0
+        && g.DestinationTicketDiscardPile.Count == 2);
+    TicketRules.KeepTickets(g, p1.MatchPlayerId, new List<string> { p1.PendingTickets[0].TicketCode });
+    TicketRules.KeepTickets(g, p2.MatchPlayerId, new List<string> { p2.PendingTickets[0].TicketCode });
+    check("mọi người đã chọn: hết pha chọn vé", !g.IsSetupPhase);
+
+    // --- rút vé giữa ván ---
+    var cur = g.GetCurrentPlayer();
+    var oth = g.Players.First(p => p != cur);
+    check("rút vé khi chưa tới lượt bị từ chối", TicketRules.DrawTickets(g, oth.MatchPlayerId, rng).ErrorCode == "NOT_YOUR_TURN");
+    var deck0 = g.DestinationTicketDeck.Count;
+    var d1 = TicketRules.DrawTickets(g, cur.MatchPlayerId, rng);
+    check("rút 3 vé: được, chưa hết lượt, chưa được làm việc khác",
+        d1.Ok && !d1.TurnEnded && cur.PendingTickets.Count == 3 && g.DestinationTicketDeck.Count == deck0 - 3
+        && TrainCardRules.DrawFromDeck(g, cur.MatchPlayerId, rng).ErrorCode == "TICKETS_PENDING");
+    var keep2 = cur.PendingTickets.Take(2).Select(t => t.TicketCode).ToList();
+    var k1 = TicketRules.KeepTickets(g, cur.MatchPlayerId, keep2);
+    check("giữ 2 trong 3 vé: được, hết lượt, trong tay có 3 vé",
+        k1.Ok && k1.TurnEnded && cur.DestinationTickets.Count == 3 && g.CurrentPlayerId != cur.MatchPlayerId);
+
+    var cur2 = g.GetCurrentPlayer();
+    g.DestinationTicketDeck.RemoveRange(3, g.DestinationTicketDeck.Count - 3);
+    var disc = g.DestinationTicketDiscardPile.Count;
+    var d2 = TicketRules.DrawTickets(g, cur2.MatchPlayerId, rng);
+    check("chồng vé còn 3: xáo chồng bỏ về chồng rút rồi mới rút",
+        d2.Ok && disc > 0 && g.DestinationTicketDiscardPile.Count == 0 && cur2.PendingTickets.Count == 3);
+    TicketRules.KeepTickets(g, cur2.MatchPlayerId, new List<string> { cur2.PendingTickets[0].TicketCode });
+    var cur3 = g.GetCurrentPlayer();
+    g.DestinationTicketDeck.Clear(); g.DestinationTicketDiscardPile.Clear();
+    check("hết sạch vé: báo NO_TICKETS", TicketRules.DrawTickets(g, cur3.MatchPlayerId, rng).ErrorCode == "NO_TICKETS");
+
+    // --- vé hoàn thành và tuyến dài nhất ---
+    var h = NewGame(3);
+    var a = h.Players[0]; var b = h.Players[1];
+    Rt(h, "HANOI", "NINHBINH", 1).SetOwner(a.MatchPlayerId);
+    Rt(h, "NINHBINH", "THANHHOA", 1).SetOwner(a.MatchPlayerId);
+    check("hai tuyến nối liền: Hà Nội tới Thanh Hóa đã nối", Scoring.IsConnected(h, a, "HANOI", "THANHHOA"));
+    check("chưa nối tới Cà Mau", !Scoring.IsConnected(h, a, "HANOI", "CAMAU"));
+    check("tuyến của người khác không giúp nối", !Scoring.IsConnected(h, b, "HANOI", "NINHBINH"));
+    int expectLen = Rt(h, "HANOI", "NINHBINH", 1).RouteLength + Rt(h, "NINHBINH", "THANHHOA", 1).RouteLength;
+    check("tuyến liên tục dài nhất = tổng hai tuyến nối nhau", Scoring.LongestTrail(h, a.MatchPlayerId) == expectLen);
+
+    var h4 = NewGame(4);
+    var q = h4.Players[0];
+    var t1 = Rt(h4, "HANOI", "NINHBINH", 1); var t2 = Rt(h4, "HANOI", "NINHBINH", 2);
+    t1.SetOwner(q.MatchPlayerId); t2.SetOwner(q.MatchPlayerId);
+    check("sở hữu cả hai nhánh tuyến đôi: đi được qua cả hai nhánh", Scoring.LongestTrail(h4, q.MatchPlayerId) == 2 * t1.RouteLength);
+
+    // --- điểm cuối trận ---
+    var f = NewGame(3);
+    var f0 = f.Players[0]; var f1 = f.Players[1];
+    Rt(f, "HANOI", "NINHBINH", 1).SetOwner(f0.MatchPlayerId);
+    Rt(f, "NINHBINH", "THANHHOA", 1).SetOwner(f0.MatchPlayerId);
+    f0.RouteScore = 10; f1.RouteScore = 3;
+    f0.DestinationTickets.Add(new DestinationTicket { TicketCode = "OK", CityACode = "HANOI", CityBCode = "THANHHOA", Points = 12 });
+    f0.DestinationTickets.Add(new DestinationTicket { TicketCode = "FAIL", CityACode = "CAMAU", CityBCode = "HANOI", Points = 7 });
+    f1.DestinationTickets.Add(new DestinationTicket { TicketCode = "FAIL2", CityACode = "CAMAU", CityBCode = "HANOI", Points = 5 });
+    var res = Scoring.Compute(f);
+    var r0 = res.First(x => x.MatchPlayerId == f0.MatchPlayerId);
+    check("điểm cuối: 10 + vé xong 12 - vé hỏng 7 + thưởng tuyến dài 10 = 25",
+        r0.Total == 25 && r0.CompletedTickets == 1 && r0.FailedTickets == 1 && r0.LongestRouteBonus == 10);
+    check("người chưa có tuyến: 3 - 5 = -2, không có thưởng", res.First(x => x.MatchPlayerId == f1.MatchPlayerId).Total == -2);
+    check("xếp hạng: 25 điểm đứng nhất, -2 điểm đứng cuối",
+        res[0].MatchPlayerId == f0.MatchPlayerId && res[0].Place == 1 && res[^1].Total == -2 && res[^1].Place == 3);
+}
+void EndGameChecks(MapData map, Action<string, bool> check)
+{
+    Section("TRẢI QUA CẢ VÁN VÀ KẾT THÚC TRẬN");
+    var rng0 = new Random(5);
+    GameState New3() => GameSetup.Create(map, Enumerable.Range(0, 3).Select(_ => Guid.NewGuid()).ToList(),
+        new[] { "Red", "Blue", "Green" }, rng0);
+
+    var fr = New3();
+    foreach (var pl in fr.Players) { pl.DestinationTickets.Add(pl.PendingTickets[0]); pl.PendingTickets.Clear(); }
+    var order = fr.Players.Select(pl => pl.MatchPlayerId).ToList();
+    fr.CurrentPlayerId = order[0];
+    fr.StartFinalRound();
+    fr.EndTurn();
+    check("hết lượt kích hoạt: vẫn còn đủ 3 lượt cuối", fr.IsFinalRound && fr.RemainingFinalTurns == 3 && !fr.IsGameEnded());
+    fr.EndTurn(); fr.EndTurn();
+    check("đã qua 2 lượt cuối: chưa kết thúc, tới lượt người kích hoạt", fr.RemainingFinalTurns == 1 && !fr.IsGameEnded() && fr.CurrentPlayerId == order[0]);
+    fr.EndTurn();
+    check("đủ 3 lượt cuối: ván kết thúc, có bảng kết quả", fr.IsGameEnded() && GameFlow.GetResults(fr) != null);
+    check("ván đã kết thúc: không rút thẻ được", TrainCardRules.DrawFromDeck(fr, fr.CurrentPlayerId, rng0).ErrorCode == "GAME_ENDED");
+    check("ván chưa kết thúc thì chưa có bảng kết quả", GameFlow.GetResults(New3()) == null);
+
+    var lf = New3();
+    lf.Players[1].PlayerStatus = PlayerStatus.Left;
+    lf.CurrentPlayerId = lf.Players[0].MatchPlayerId;
+    lf.EndTurn();
+    check("người đã rời trận bị bỏ qua lượt", lf.CurrentPlayerId == lf.Players[2].MatchPlayerId);
+
+    foreach (var (n, seed) in new[] { (2, 11), (3, 12), (4, 13) }) PlayBot(map, n, seed, check);
+}
+
+void PlayBot(MapData map, int n, int seed, Action<string, bool> check)
+{
+    var rng = new Random(seed);
+    var gs = GameSetup.Create(map, Enumerable.Range(0, n).Select(_ => Guid.NewGuid()).ToList(),
+        new[] { "Red", "Blue", "Green", "Yellow" }, rng);
+    foreach (var pl in gs.Players)
+        TicketRules.KeepTickets(gs, pl.MatchPlayerId, new List<string> { pl.PendingTickets[0].TicketCode });
+
+    List<Guid>? PickCards(Player pl, Route route)
+    {
+        var loco = pl.HandCards.Where(c => c.IsLocomotive).Select(c => c.CardId).ToList();
+        IEnumerable<string> colors = route.IsGrayRoute()
+            ? pl.HandCards.Where(c => !c.IsLocomotive).Select(c => c.ColorCode!).Distinct().DefaultIfEmpty("")
+            : new[] { route.ColorCode! };
+        foreach (var col in colors.OrderByDescending(c => pl.HandCards.Count(h => h.ColorCode == c)))
+        {
+            var same = pl.HandCards.Where(c => !c.IsLocomotive && c.ColorCode == col).Select(c => c.CardId).ToList();
+            if (same.Count + loco.Count < route.RouteLength) continue;
+            return same.Take(route.RouteLength).Concat(loco.Take(Math.Max(0, route.RouteLength - same.Count))).ToList();
+        }
+        return null;
+    }
+
+    int turns = 0, passes = 0, claims = 0, bad = 0;
+    while (!gs.IsGameEnded() && turns < 3000)
+    {
+        turns++;
+        var cur = gs.GetCurrentPlayer();
+        var id = cur.MatchPlayerId;
+
+        bool claimed = false;
+        foreach (var route in gs.Routes.Where(x => !x.IsClaimed()).OrderByDescending(x => x.RouteLength))
+        {
+            if (route.RouteLength > cur.RemainingTrains) continue;
+            var ids = PickCards(cur, route);
+            if (ids == null) continue;
+            var cr = RouteRules.TryClaim(gs, id, route.RouteCode, ids);
+            if (cr.Ok) { claims++; claimed = true; break; }
+            if (cr.ErrorCode is not ("DOUBLE_ROUTE_BLOCKED" or "DOUBLE_ROUTE_SAME_PLAYER")) bad++;
+        }
+        if (claimed) continue;
+
+        if (turns % 13 == 0 && TicketRules.DrawTickets(gs, id, rng).Ok)
+        {
+            TicketRules.KeepTickets(gs, id, new List<string> { cur.PendingTickets[0].TicketCode });
+            continue;
+        }
+
+        bool turnEnded = false;
+        for (int k = 0; k < 2 && !turnEnded; k++)
+        {
+            var best = cur.HandCards.Where(c => !c.IsLocomotive).GroupBy(c => c.ColorCode)
+                .OrderByDescending(grp => grp.Count()).Select(grp => grp.Key).FirstOrDefault();
+            int idx = gs.FaceUpCards.FindIndex(c => !c.IsLocomotive && c.ColorCode == best);
+            var dr = idx >= 0 ? TrainCardRules.DrawFaceUp(gs, id, idx, rng) : TrainCardRules.DrawFromDeck(gs, id, rng);
+            if (!dr.Ok)
+            {
+                int any = gs.FaceUpCards.FindIndex(c => !c.IsLocomotive);
+                if (any >= 0) dr = TrainCardRules.DrawFaceUp(gs, id, any, rng);
+            }
+            if (!dr.Ok) break;
+            turnEnded = dr.TurnEnded;
+        }
+        if (!turnEnded) { if (gs.CardsDrawnThisTurn == 0) passes++; gs.EndTurn(); }
+    }
+
+    check($"{n} người: bot chơi hết ván ({turns} lượt, {claims} lần chiếm tuyến, {passes} lần bỏ lượt)", gs.IsGameEnded() && bad == 0);
+
+    var allCards = gs.Players.SelectMany(pl => pl.HandCards).Concat(gs.TrainCardDeck)
+        .Concat(gs.TrainCardDiscardPile).Concat(gs.FaceUpCards).ToList();
+    check($"{n} người: đủ 110 thẻ tàu, không mất, không trùng",
+        allCards.Count == 110 && allCards.Select(c => c.CardId).Distinct().Count() == 110);
+
+    int tickets = gs.Players.Sum(pl => pl.DestinationTickets.Count + pl.PendingTickets.Count)
+        + gs.DestinationTicketDeck.Count + gs.DestinationTicketDiscardPile.Count;
+    check($"{n} người: đủ {map.DestinationTickets.Count} vé, không mất", tickets == map.DestinationTickets.Count);
+
+    check($"{n} người: toa tàu và điểm tuyến của mỗi người khớp các tuyến đã chiếm", gs.Players.All(pl =>
+    {
+        var mine = gs.Routes.Where(x => x.OwnerMatchPlayerId == pl.MatchPlayerId).ToList();
+        return pl.RemainingTrains >= 0 && pl.RemainingTrains + mine.Sum(x => (int)x.RouteLength) == 45
+            && pl.RouteScore == mine.Sum(x => RouteRules.PointsFor(x.RouteLength));
+    }));
+
+    var results = GameFlow.GetResults(gs);
+    check($"{n} người: bảng kết quả đủ người, xếp đúng thứ tự điểm",
+        results != null && results.Count == n && results[0].Place == 1
+        && results.Zip(results.Skip(1), (a, b) => a.Total >= b.Total).All(x => x));
+    if (results != null)
+        Console.WriteLine("    " + string.Join(" | ", results.Select(x =>
+            $"hạng {x.Place}: {x.Total} điểm (tuyến {x.RouteScore}, vé +{x.TicketBonus}/-{x.TicketPenalty}, dài nhất {x.LongestRouteLength})")));
+}
 void Usage()
 {
     Console.WriteLine("Cách dùng:");
     Console.WriteLine("  auth  <host> <port> <firebaseApiKey> <email> <password> [username]");
     Console.WriteLine("  rooms [host] [port]      (server phải chạy với --dev)");
+    Console.WriteLine("  map   [đường_dẫn_map.json]");
 }

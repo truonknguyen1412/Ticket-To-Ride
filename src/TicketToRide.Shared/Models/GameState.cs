@@ -1,4 +1,6 @@
-﻿namespace TicketToRide.Shared.Models;
+﻿using TicketToRide.Shared.Enums;
+
+namespace TicketToRide.Shared.Models;
 
 public class GameState
 {
@@ -12,6 +14,8 @@ public class GameState
     public List<DestinationTicket> DestinationTicketDiscardPile { get; set; } = new();
     public Guid CurrentPlayerId { get; set; }
     public int TurnNumber { get; set; }
+    public int CardsDrawnThisTurn { get; set; }
+    public bool IsSetupPhase { get; set; } = true;
     public bool IsFinalRound { get; set; }
     public int RemainingFinalTurns { get; set; }
     public long StateVersion { get; set; }
@@ -22,12 +26,31 @@ public class GameState
     public void MoveToNextPlayer()
     {
         if (Players.Count == 0) return;
+
         int currentIndex = Players.FindIndex(p => p.MatchPlayerId == CurrentPlayerId);
-        int nextIndex = (currentIndex + 1) % Players.Count;
-        CurrentPlayerId = Players[nextIndex].MatchPlayerId;
+        int startIndex = currentIndex >= 0 ? currentIndex : 0;
+
+        for (int step = 1; step <= Players.Count; step++)
+        {
+            int nextIndex = (startIndex + step) % Players.Count;
+            var candidate = Players[nextIndex];
+            if (candidate.PlayerStatus != PlayerStatus.Left)
+            {
+                CurrentPlayerId = candidate.MatchPlayerId;
+                if (nextIndex <= startIndex && TurnNumber > 0)
+                    TurnNumber++;
+                break;
+            }
+        }
+
+        CardsDrawnThisTurn = 0;
+        if (IsFinalRound && RemainingFinalTurns > 0)
+            RemainingFinalTurns--;
     }
 
-    public void StartFinalRound()       
+    public void EndTurn() => MoveToNextPlayer();
+
+    public void StartFinalRound()
     {
         if (!IsFinalRound)
         {

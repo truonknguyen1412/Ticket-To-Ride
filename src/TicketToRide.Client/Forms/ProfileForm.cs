@@ -1,6 +1,7 @@
 ﻿using System.Drawing.Drawing2D;
 using TicketToRide.Client.Controls;
 using TicketToRide.Client.Utils;
+using TicketToRide.ClientCore;
 
 namespace TicketToRide.Client.Forms;
 
@@ -9,13 +10,18 @@ public record MatchRow(bool Won, string Mode, string Place, string Points, strin
 
 public class ProfileForm : Form
 {
+    private readonly GameClient? _client;
     private Label _lblRank = null!;
     private Label _lblTier = null!;
     private Label _lblRep = null!;
     private Panel _historyHost = null!;
 
-    public ProfileForm()
+    public ProfileForm() : this(TryGetSessionClient()) { }
+
+    public ProfileForm(GameClient? client)
     {
+        _client = client ?? TryGetSessionClient();
+
         Text = "Hồ sơ người chơi";
         ClientSize = new Size(520, 640);
         StartPosition = FormStartPosition.CenterParent;
@@ -26,7 +32,7 @@ public class ProfileForm : Form
         BackColor = Theme.Cream;
         Font = Theme.Body(10F);
 
-        var username = SessionManager.DisplayName ?? "Người chơi";
+        var username = _client?.PlayerName ?? SessionManager.DisplayName ?? "Người chơi";
         var email = SessionManager.Email ?? "";
 
         // ---- Header: avatar + tên + email ----
@@ -95,7 +101,6 @@ public class ProfileForm : Form
 
         var track = new TrackStrip { Dock = DockStyle.Bottom };
 
-        // Thứ tự Add: Fill -> Bottom -> các Top (cái add sau nằm trên cùng)
         Controls.Add(_historyHost);
         Controls.Add(track);
         Controls.Add(lineHost);
@@ -106,7 +111,79 @@ public class ProfileForm : Form
         SetStats(null, null, null);
         SetHistory(Array.Empty<MatchRow>());
         Theme.FixTextRendering(this);
+
+        Shown += async (_, _) => await LoadProfileFromServerAsync();
     }
+
+    private static GameClient? TryGetSessionClient()
+    {
+        var t = typeof(SessionManager);
+        var prop = t.GetProperty("Client") ?? t.GetProperty("GameClient");
+        if (prop?.GetValue(null) is GameClient c1) return c1;
+        var field = t.GetField("Client") ?? t.GetField("GameClient");
+        if (field?.GetValue(null) is GameClient c2) return c2;
+        return null;
+    }
+
+    private async Task LoadProfileFromServerAsync()
+    {
+        if (_client == null)
+        {
+            SetStats(null, "Chưa kết nối", null);
+            return;
+        }
+
+        try
+        {
+            _lblRank.Text = "...";
+            _lblTier.Text = "Đang tải...";
+            _lblRep.Text = "...";
+
+            var stats = await _client.GetProfileStatsAsync();
+            if (IsDisposed) return;
+
+            SetStats(stats.RankPoints, GetRankTier(stats.RankPoints), stats.Reputation);
+
+            if (stats.History != null && stats.History.Count > 0)
+            {
+                var rows = stats.History.Select(h =>
+                {
+                    bool won = h.Placement == 1;
+                    string place = $"Hạng {h.Placement}";
+                    string deltaText = h.RankPointsChange > 0
+                        ? $" (+{h.RankPointsChange})"
+                        : h.RankPointsChange < 0
+                            ? $" ({h.RankPointsChange})"
+                            : "";
+                    string points = $"{h.FinalScore}đ{deltaText}";
+                    string when = h.EndedAtUtc.HasValue
+                        ? h.EndedAtUtc.Value.ToLocalTime().ToString("dd/MM HH:mm")
+                        : "Vừa xong";
+                    return new MatchRow(won, h.Mode, place, points, when);
+                });
+                SetHistory(rows);
+            }
+            else
+            {
+                SetHistory(Array.Empty<MatchRow>());
+            }
+        }
+        catch (Exception ex)
+        {
+            if (IsDisposed) return;
+            SetStats(null, "Lỗi tải dữ liệu", null);
+            MessageBox.Show($"Không thể tải thông tin hồ sơ: {ex.Message}", "Hồ sơ người chơi");
+        }
+    }
+
+    private static string GetRankTier(int rankPoints) => rankPoints switch
+    {
+        >= 1500 => "Kim Cương",
+        >= 1200 => "Bạch Kim",
+        >= 900 => "Vàng",
+        >= 600 => "Bạc",
+        _ => "Đồng"
+    };
 
     /// <summary>Cập nhật 3 ô thống kê. Truyền null nếu chưa có dữ liệu.</summary>
     public void SetStats(int? rankPoints, string? tier, int? reputation)
@@ -137,7 +214,6 @@ public class ProfileForm : Form
         }
         else
         {
-            // Dock Top: add ngược để dòng đầu tiên nằm trên cùng
             for (int i = list.Count - 1; i >= 0; i--)
                 _historyHost.Controls.Add(BuildRow(list[i]));
         }

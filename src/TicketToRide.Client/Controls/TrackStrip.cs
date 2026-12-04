@@ -1,32 +1,32 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text;
-
-using TicketToRide.Client.Utils;
+﻿using System.Drawing.Drawing2D;
 
 namespace TicketToRide.Client.Controls;
 
-public class TrainStrip : Control
+public sealed class TrackStrip : Control
 {
-    private const int CarW = 38, CarH = 14, Gap = 6;
-
-    public TrainStrip()
+    public TrackStrip()
     {
-        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer
-               | ControlStyles.SupportsTransparentBackColor, true);
-        Size = new Size(8 * CarW + 7 * Gap + 2, CarH + 2);
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                 ControlStyles.SupportsTransparentBackColor, true);
         BackColor = Color.Transparent;
+        Height = 14;
     }
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        using var pen = new Pen(Theme.Ink, 2);
-        for (int i = 0; i < Theme.CarColors.Length; i++)
-        {
-            var r = new Rectangle(1 + i * (CarW + Gap), 1, CarW, CarH);
-            using var brush = new SolidBrush(Theme.CarColors[i]);
-            e.Graphics.FillRectangle(brush, r);
-            e.Graphics.DrawRectangle(pen, r);
-        }
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (Width <= 4 || Height <= 4) return;
+
+        using var tieBrush = new SolidBrush(Color.FromArgb(145, 76, 54, 38));
+        using var railPen = new Pen(Color.FromArgb(190, 96, 86, 74), 2f);
+        for (int x = 4; x < Width - 4; x += 14)
+            g.FillRectangle(tieBrush, x, 2, 6, Height - 4);
+
+        int top = Math.Max(3, Height / 3);
+        int bot = Math.Min(Height - 3, (Height * 2) / 3);
+        g.DrawLine(railPen, 2, top, Width - 2, top);
+        g.DrawLine(railPen, 2, bot, Width - 2, bot);
     }
 }
