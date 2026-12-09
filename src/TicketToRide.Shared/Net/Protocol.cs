@@ -18,6 +18,7 @@ public static class Protocol
     public const int MaxAuthFailures = 5;
     public const int ForgotCooldownSeconds = 60;
     public const int MaxPlayerNameLength = 20;
+    public const int MaxChatLength = 200;
 }
 
 public static class MessageTypes
@@ -29,7 +30,8 @@ public static class MessageTypes
     public const string Bye = "BYE";
     public const string Ack = "ACK";
     public const string Error = "ERROR";
-
+    public const string Chat = "CHAT";
+    public const string ChatMessage = "CHAT_MESSAGE";
     public const string CreateRoom = "CREATE_ROOM";
     public const string JoinRoom = "JOIN_ROOM";
     public const string SetReady = "SET_READY";

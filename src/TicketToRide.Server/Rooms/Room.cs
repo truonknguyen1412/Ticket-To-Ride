@@ -201,6 +201,7 @@ public sealed class Room
             case MessageTypes.LeaveRoom: await OnLeaveAsync(s, msg); break;
             case MessageTypes.SyncRequest: OnSyncRequest(s, msg); break;
             case MessageTypes.RecoveryConfirm: await OnRecoveryConfirmAsync(new RecoveryConfirm(s.PlayerId, true), s, msg); break;
+            case MessageTypes.Chat: OnChat(s, msg); break;
             default: await OnGameActionAsync(s, msg); break;
         }
     }
@@ -489,7 +490,15 @@ public sealed class Room
         if (gameEnded)
             await TransitionToEndedAsync(byForfeit: false);
     }
-
+    void OnChat(Session s, Message msg)
+    {
+        if (Find(s.PlayerId) == null) return;
+        var text = msg.ReadPayload<ChatPayload>()?.Text?.Trim();
+        if (string.IsNullOrEmpty(text)) return;
+        if (text.Length > Protocol.MaxChatLength) text = text[..Protocol.MaxChatLength];
+        Broadcast(Message.Create(MessageTypes.ChatMessage,
+            new ChatMessagePayload(s.PlayerId, s.PlayerName, text, DateTime.UtcNow)));
+    }
     void OnSyncRequest(Session s, Message msg)
     {
         if (s.State == ConnState.LeftMatch || Find(s.PlayerId) == null)

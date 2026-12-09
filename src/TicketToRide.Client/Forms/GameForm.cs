@@ -1,5 +1,6 @@
 ﻿using System.Drawing.Drawing2D;
 using System.Text.Json;
+using TicketToRide.Client.Utils;
 using TicketToRide.ClientCore;
 using TicketToRide.Shared.GameLogic;
 using TicketToRide.Shared.Models;
@@ -25,6 +26,9 @@ public sealed partial class GameForm : Form
     bool _ticketDialogShowing;
     bool _endedDialogShowing;
     bool _botLoopRunning;
+    RichTextBox _chatLog = null!;
+    TextBox _chatInput = null!;
+    Font _chatBold = null!;
 
     // Đếm ngược thời gian lượt đi
     readonly System.Windows.Forms.Timer _turnCountdownTimer = new() { Interval = 1000 };
@@ -39,8 +43,8 @@ public sealed partial class GameForm : Form
     readonly Label _lblStatus;
     readonly Label _lblTurnInfo;
     readonly Label _lblTurnTimer;
-    readonly Button _btnDrawDeck;
-    readonly Button _btnDrawTickets;
+    readonly CardControl _btnDrawDeck;
+    readonly CardControl _btnDrawTickets;
     readonly Button _btnClaimRoute;
     readonly Button _btnLeave;
 
@@ -59,58 +63,26 @@ public sealed partial class GameForm : Form
         ["LOCOMOTIVE"] = Color.FromArgb(142, 68, 173),
         ["GRAY"] = Color.FromArgb(142, 148, 156)
     };
-
-    enum LabelAnchor { Right, Left, Top, Bottom, TopLeft, TopRight, BottomRight }
-
-    // Căn chỉnh hướng nhãn riêng từng thành phố để không bao giờ che đường ray hay số toa
-    static readonly Dictionary<string, LabelAnchor> CityLabelAnchors = new(StringComparer.OrdinalIgnoreCase)
+    static readonly Dictionary<string, string> ColorNamesVi = new(StringComparer.OrdinalIgnoreCase)
     {
-        ["SAPA"] = LabelAnchor.Left,
-        ["SP"] = LabelAnchor.Left,
-        ["HAGIANG"] = LabelAnchor.Top,
-        ["HG"] = LabelAnchor.Top,
-        ["CAOBANG"] = LabelAnchor.Right,
-        ["CB"] = LabelAnchor.Right,
-        ["HALONG"] = LabelAnchor.Right,
-        ["HL"] = LabelAnchor.Right,
-        ["HAIPHONG"] = LabelAnchor.Right,
-        ["HP"] = LabelAnchor.Right,
-        ["HANOI"] = LabelAnchor.Right,
-        ["HN"] = LabelAnchor.Right,
-        ["NINHBINH"] = LabelAnchor.Right,
-        ["NB"] = LabelAnchor.Right,
-        ["VINH"] = LabelAnchor.Left,
-        ["DONGHOI"] = LabelAnchor.Left,
-        ["DH"] = LabelAnchor.Left,
-        ["HUE"] = LabelAnchor.Left,
-        ["DANANG"] = LabelAnchor.Right,
-        ["DN"] = LabelAnchor.Right,
-        ["QUANGNGAI"] = LabelAnchor.Right,
-        ["QN"] = LabelAnchor.Right,
-        ["KONTUM"] = LabelAnchor.Left,
-        ["KT"] = LabelAnchor.Left,
-        ["QUYNHON"] = LabelAnchor.Right,
-        ["QNH"] = LabelAnchor.Right,
-        ["PLEIKU"] = LabelAnchor.Left,
-        ["PK"] = LabelAnchor.Left,
-        ["BUONMATHUOT"] = LabelAnchor.Left,
-        ["BMT"] = LabelAnchor.Left,
-        ["NHATRANG"] = LabelAnchor.Right,
-        ["NT"] = LabelAnchor.Right,
-        ["DALAT"] = LabelAnchor.Left,
-        ["DL"] = LabelAnchor.Left,
-        ["PHANTHIET"] = LabelAnchor.Right,
-        ["PT"] = LabelAnchor.Right,
-        ["TPHCM"] = LabelAnchor.TopLeft,
-        ["HCM"] = LabelAnchor.TopLeft,
-        ["SG"] = LabelAnchor.TopLeft,
-        ["CANTHO"] = LabelAnchor.BottomRight,
-        ["CT"] = LabelAnchor.BottomRight,
-        ["PHUQUOC"] = LabelAnchor.Left,
-        ["PQ"] = LabelAnchor.Left,
-        ["CAMAU"] = LabelAnchor.Left,
-        ["CM"] = LabelAnchor.Left
+        ["RED"] = "Đỏ",
+        ["BLUE"] = "Xanh dương",
+        ["GREEN"] = "Xanh lá",
+        ["YELLOW"] = "Vàng",
+        ["BLACK"] = "Đen",
+        ["WHITE"] = "Trắng",
+        ["ORANGE"] = "Cam",
+        ["PINK"] = "Hồng",
+        ["LOCOMOTIVE"] = "Đầu máy",
+        ["GRAY"] = "Xám"
     };
+    const float CityRadius = 13f;
+    const float RouteThickness = 13f;
+    const float TwinOffset = 8.5f;
+
+
+
+
 
     public GameForm(GameClient client) : this(client, isOffline: false, isBotMode: false, offlinePlayerCount: 2) { }
     public GameForm() : this(null, isOffline: true, isBotMode: true, offlinePlayerCount: 3) { }
@@ -189,75 +161,67 @@ public sealed partial class GameForm : Form
             Padding = new Padding(10)
         };
 
-        var lblPlayers = new Label
+        Label MakeTitle(string text) => new Label
         {
-            Text = "NGƯỜI CHƠI & ĐIỂM TUYẾN",
-            Dock = DockStyle.Top,
-            Height = 22,
+            Text = text,
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            TextAlign = ContentAlignment.BottomLeft,
             Font = new Font("Segoe UI", 9f, FontStyle.Bold)
         };
+        var lblPlayers = MakeTitle("NGƯỜI CHƠI & ĐIỂM TUYẾN");
+        var lblFaceUp = MakeTitle("5 THẺ BÀI MỞ (Bấm để rút)");
+        var lblTickets = MakeTitle("VÉ NHIỆM VỤ CỦA BẠN");
+
         _playersList = new ListBox
         {
-            Dock = DockStyle.Top,
-            Height = 105,
-            Font = new Font("Segoe UI", 9.5f)
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            IntegralHeight = false,
+            DrawMode = DrawMode.OwnerDrawFixed,
+            ItemHeight = 60,
+            SelectionMode = SelectionMode.None,
+            BorderStyle = BorderStyle.None,
+            BackColor = Color.FromArgb(236, 230, 206)
         };
+        _playersList.DrawItem += DrawPlayerRow;
+        _ticketsList = new ListBox { Dock = DockStyle.Fill, Margin = Padding.Empty, IntegralHeight = false, Font = new Font("Segoe UI", 9.5f) };
 
-        var lblTickets = new Label
-        {
-            Text = "VÉ NHIỆM VỤ CỦA BẠN",
-            Dock = DockStyle.Top,
-            Height = 24,
-            Font = new Font("Segoe UI", 9f, FontStyle.Bold)
-        };
-        _ticketsList = new ListBox
-        {
-            Dock = DockStyle.Top,
-            Height = 115,
-            Font = new Font("Segoe UI", 9.5f)
-        };
-
-        var lblFaceUp = new Label
-        {
-            Text = "5 THẺ BÀI MỞ (Bấm để rút)",
-            Dock = DockStyle.Top,
-            Height = 24,
-            Font = new Font("Segoe UI", 9f, FontStyle.Bold)
-        };
         _faceUpPanel = new FlowLayoutPanel
         {
-            Dock = DockStyle.Top,
-            Height = 118,
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty,
             AutoScroll = true,
             BackColor = Color.FromArgb(226, 214, 194)
         };
 
-        var actionPanel = new FlowLayoutPanel
+        var actionPanel = new FlowLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(0, 6, 0, 0) };
+
+        _btnDrawDeck = new CardControl
         {
-            Dock = DockStyle.Top,
-            Height = 86,
-            Padding = new Padding(0, 6, 0, 0)
+            Width = 112,
+            Height = 96,
+            Margin = new Padding(0, 0, 12, 6),
+            Caption = "Chồng rút",
+            CardColor = Color.FromArgb(46, 98, 148),
+            TextColor = Color.White,
+            IsDeck = true
         };
-        _btnDrawDeck = new Button
+        _btnDrawTickets = new CardControl
         {
-            Width = 172,
-            Height = 36,
-            Text = "Rút bài úp (Chồng rút)",
-            BackColor = Color.FromArgb(46, 98, 148),
-            ForeColor = Color.White,
-            FlatStyle = FlatStyle.Flat,
-            Cursor = Cursors.Hand
+            Width = 112,
+            Height = 96,
+            Margin = new Padding(0, 0, 12, 6),
+            Caption = "Chồng vé",
+            CardColor = Color.FromArgb(128, 86, 42),
+            TextColor = Color.White,
+            IsDeck = true
         };
-        _btnDrawTickets = new Button
-        {
-            Width = 172,
-            Height = 36,
-            Text = "Rút thêm Vé nhiệm vụ",
-            BackColor = Color.FromArgb(128, 86, 42),
-            ForeColor = Color.White,
-            FlatStyle = FlatStyle.Flat,
-            Cursor = Cursors.Hand
-        };
+        var deckTips = new ToolTip();
+        deckTips.SetToolTip(_btnDrawDeck, "Rút bài úp từ chồng rút");
+        deckTips.SetToolTip(_btnDrawTickets, "Rút thêm Vé nhiệm vụ");
+
         _btnClaimRoute = new Button
         {
             Width = 350,
@@ -270,8 +234,8 @@ public sealed partial class GameForm : Form
             Cursor = Cursors.Hand
         };
 
-        _btnDrawDeck.Click += async (_, _) => await DrawFromDeckAsync();
-        _btnDrawTickets.Click += async (_, _) => await DrawTicketsAsync();
+        _btnDrawDeck.Click += async (_, _) => { if (_btnDrawDeck.Enabled) await DrawFromDeckAsync(); };
+        _btnDrawTickets.Click += async (_, _) => { if (_btnDrawTickets.Enabled) await DrawTicketsAsync(); };
         _btnClaimRoute.Click += async (_, _) => await ClaimSelectedRouteAsync();
 
         actionPanel.Controls.Add(_btnDrawDeck);
@@ -281,19 +245,104 @@ public sealed partial class GameForm : Form
         _lblStatus = new Label
         {
             Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
             Font = new Font("Segoe UI", 9f, FontStyle.Italic),
             ForeColor = Color.FromArgb(72, 58, 46),
             Text = "Mẹo: Bấm vào một tuyến đường trên bản đồ và chọn đủ số thẻ bài bên dưới để chiếm tuyến."
         };
 
-        rightPanel.Controls.Add(_lblStatus);
-        rightPanel.Controls.Add(actionPanel);
-        rightPanel.Controls.Add(_faceUpPanel);
-        rightPanel.Controls.Add(lblFaceUp);
-        rightPanel.Controls.Add(_ticketsList);
-        rightPanel.Controls.Add(lblTickets);
-        rightPanel.Controls.Add(_playersList);
-        rightPanel.Controls.Add(lblPlayers);
+        // Cột phải: danh sách người chơi co giãn (kéo dài xuống), ô Vé nhiệm vụ nằm dưới cùng
+        // ---- Khung trò chuyện ----
+        var lblChat = MakeTitle("TRÒ CHUYỆN");
+        _chatLog = new RichTextBox
+        {
+            Dock = DockStyle.Fill,
+            ReadOnly = true,
+            BorderStyle = BorderStyle.FixedSingle,
+            BackColor = Color.White,
+            Font = new Font("Segoe UI", 9.5f),
+            DetectUrls = false,
+            HideSelection = false,
+            ScrollBars = RichTextBoxScrollBars.Vertical,
+        };
+        _chatBold = new Font(_chatLog.Font, FontStyle.Bold);
+        _chatInput = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Font = new Font("Segoe UI", 10f),
+            MaxLength = Protocol.MaxChatLength
+        };
+        var btnChatSend = new Button
+        {
+            Text = "Gửi",
+            Dock = DockStyle.Fill,
+            Margin = Padding.Empty,
+            BackColor = Color.FromArgb(42, 132, 74),
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+            Cursor = Cursors.Hand
+        };
+        var chatInputRow = new TableLayoutPanel
+        {
+            Dock = DockStyle.Bottom,
+            Height = 30,
+            ColumnCount = 2,
+            RowCount = 1,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        chatInputRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        chatInputRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 64f));
+        chatInputRow.Controls.Add(_chatInput, 0, 0);
+        chatInputRow.Controls.Add(btnChatSend, 1, 0);
+
+        var chatPanel = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+        chatPanel.Controls.Add(_chatLog);       // khung điền đầy thêm trước
+        chatPanel.Controls.Add(chatInputRow);   // khung dưới thêm sau
+
+        _chatInput.KeyDown += async (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true;
+            await SendChatAsync();
+        };
+        btnChatSend.Click += async (_, _) => await SendChatAsync();
+        AppendChat("Hệ thống",
+            _isOffline ? "Chơi offline: chỉ bạn thấy tin nhắn trong khung này." : "Bạn có thể trò chuyện với người chơi trong trận.",
+            Color.DimGray);
+
+        // ---- Bố cục cột phải ----
+        var rightLayout = new TableLayoutPanel
+        {
+            Dock = DockStyle.Fill,
+            ColumnCount = 1,
+            RowCount = 10,
+            Margin = Padding.Empty,
+            Padding = Padding.Empty
+        };
+        rightLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 22f));    // 0 tiêu đề người chơi
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));    // 1 danh sách người chơi (giãn)
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24f));    // 2 tiêu đề chat
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 120f));   // 3 khung chat (nhỏ gọn)
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24f));    // 4 tiêu đề thẻ mở
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 100f));   // 5 5 thẻ mở
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 148f));   // 6 2 lá bài + nút chiếm tuyến
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40f));    // 7 mẹo
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24f));    // 8 tiêu đề vé
+        rightLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 100f));   // 9 danh sách vé
+        rightLayout.Controls.Add(lblPlayers, 0, 0);
+        rightLayout.Controls.Add(_playersList, 0, 1);
+        rightLayout.Controls.Add(lblChat, 0, 2);
+        rightLayout.Controls.Add(chatPanel, 0, 3);
+        rightLayout.Controls.Add(lblFaceUp, 0, 4);
+        rightLayout.Controls.Add(_faceUpPanel, 0, 5);
+        rightLayout.Controls.Add(actionPanel, 0, 6);
+        rightLayout.Controls.Add(_lblStatus, 0, 7);
+        rightLayout.Controls.Add(lblTickets, 0, 8);
+        rightLayout.Controls.Add(_ticketsList, 0, 9);
+        rightPanel.Controls.Add(rightLayout);
 
         var bottomPanel = new Panel
         {
@@ -320,7 +369,7 @@ public sealed partial class GameForm : Form
         _mapCanvas = new DoubleBufferedPanel
         {
             Dock = DockStyle.Fill,
-            BackColor = Color.FromArgb(212, 229, 238) // Màu biển Đông
+            BackColor = Color.FromArgb(236, 230, 206) // Nền bản đồ
         };
         _mapCanvas.Paint += OnPaintMap;
         _mapCanvas.MouseClick += OnMapMouseClick;
@@ -339,6 +388,7 @@ public sealed partial class GameForm : Form
         }
         else if (_client != null)
         {
+            _client.MessageReceived += OnClientMessageReceived;
             _client.GameSnapshotUpdated += OnOnlineSnapshotReceived;
             _client.GameEnded += OnOnlineGameEnded;
             _client.Disconnected += OnOnlineDisconnected;
@@ -356,6 +406,7 @@ public sealed partial class GameForm : Form
         _turnCountdownTimer.Dispose();
         if (_client != null)
         {
+            _client.MessageReceived -= OnClientMessageReceived;
             _client.GameSnapshotUpdated -= OnOnlineSnapshotReceived;
             _client.GameEnded -= OnOnlineGameEnded;
             _client.Disconnected -= OnOnlineDisconnected;
@@ -473,14 +524,20 @@ public sealed partial class GameForm : Form
         var gs = _offlineState;
         int curIdx = Math.Max(0, gs.Players.FindIndex(p => p.MatchPlayerId == gs.CurrentPlayerId));
         var activePlayer = gs.Players[curIdx];
-        var viewerPlayer = _isBotMode ? gs.Players[0] : activePlayer;
+
+        // Đầu ván: ai còn vé chờ chọn (người thật) thì hỏi người đó, không phụ thuộc đang tới lượt ai
+        Player? pendingPlayer = gs.IsSetupPhase
+            ? gs.Players.Where((p, i) => p.PendingTickets.Count > 0 && (!_isBotMode || i == 0)).FirstOrDefault()
+            : (activePlayer.PendingTickets.Count > 0 && !(_isBotMode && curIdx > 0) ? activePlayer : null);
+
+        var viewerPlayer = _isBotMode ? gs.Players[0] : (pendingPlayer ?? activePlayer);
         bool activeIsBot = _isBotMode && curIdx > 0;
         bool canAct = !gs.IsSetupPhase && !gs.IsGameEnded() && !activeIsBot;
 
         _lblTurnInfo.Text = gs.IsGameEnded()
             ? "TRẬN ĐẤU ĐÃ KẾT THÚC!"
             : gs.IsSetupPhase
-                ? $"Giai đoạn chuẩn bị: {GetOfflinePlayerName(curIdx)} chọn Vé nhiệm vụ ban đầu!"
+                ? $"Giai đoạn chuẩn bị: {GetOfflinePlayerName(pendingPlayer != null ? gs.Players.IndexOf(pendingPlayer) : curIdx)} chọn Vé nhiệm vụ ban đầu!"
                 : activeIsBot
                     ? $"Đang chờ {GetOfflinePlayerName(curIdx)} đi (Lượt #{gs.TurnNumber})..."
                     : $"LƯỢT CỦA {GetOfflinePlayerName(curIdx).ToUpperInvariant()} (Lượt #{gs.TurnNumber}) — Đã rút {gs.CardsDrawnThisTurn}/2 thẻ";
@@ -490,32 +547,34 @@ public sealed partial class GameForm : Form
         _btnDrawDeck.Enabled = canAct;
         _btnDrawTickets.Enabled = canAct && gs.CardsDrawnThisTurn == 0;
         _btnClaimRoute.Enabled = canAct && gs.CardsDrawnThisTurn == 0;
+        
 
         _playersList.Items.Clear();
         for (int i = 0; i < gs.Players.Count; i++)
         {
             var p = gs.Players[i];
-            string tag = GetOfflinePlayerName(i);
-            string turnMark = p.MatchPlayerId == gs.CurrentPlayerId ? "▶ " : "   ";
-            _playersList.Items.Add($"{turnMark}{tag} [{p.TrainColor}] — Điểm: {p.RouteScore} | Toa: {p.RemainingTrains} | Bài: {p.HandCards.Count}");
+            _playersList.Items.Add(new PlayerRow(
+                GetOfflinePlayerName(i), p.TrainColor, p.RouteScore, p.RemainingTrains,
+                p.HandCards.Count, p.MatchPlayerId == gs.CurrentPlayerId));
         }
 
         _ticketsList.Items.Clear();
         foreach (var t in viewerPlayer.DestinationTickets)
         {
             bool done = Scoring.IsConnected(gs, viewerPlayer, t.CityACode, t.CityBCode);
-            _ticketsList.Items.Add($"{(done ? "[XONG]" : "[CHƯA]")} {t.CityACode} ↔ {t.CityBCode} (+{t.Points}đ)");
+            _ticketsList.Items.Add($"{(done ? "[Hoàn thành]" : "[Chưa hoàn thành]")} {t.CityACode} ↔ {t.CityBCode} (+{t.Points})");
         }
 
         RenderFaceUpCards(gs.FaceUpCards, canAct);
         RenderHandCards(viewerPlayer.HandCards);
         _mapCanvas.Invalidate();
 
-        if (activePlayer.PendingTickets.Count > 0 && !activeIsBot && !_ticketDialogShowing)
+        if (pendingPlayer != null && !_ticketDialogShowing)
         {
-            PromptSelectTickets(activePlayer.PendingTickets, isInitial: gs.IsSetupPhase, codes =>
+            var chooser = pendingPlayer;
+            PromptSelectTickets(chooser.PendingTickets, isInitial: gs.IsSetupPhase, codes =>
             {
-                var res = TicketRules.KeepTickets(gs, activePlayer.MatchPlayerId, codes);
+                var res = TicketRules.KeepTickets(gs, chooser.MatchPlayerId, codes);
                 if (!res.Ok) MessageBox.Show(res.Message, "Lỗi chọn vé");
                 RefreshOfflineUi();
             });
@@ -645,7 +704,7 @@ public sealed partial class GameForm : Form
         _btnDrawDeck.Enabled = myTurn;
         _btnDrawTickets.Enabled = myTurn && drawn == 0;
         _btnClaimRoute.Enabled = myTurn && drawn == 0;
-
+        
         _playersList.Items.Clear();
         List<TrainCard> myHand = [];
         List<DestinationTicket> myTickets = [];
@@ -661,8 +720,7 @@ public sealed partial class GameForm : Form
                 int score = p.GetProperty("routeScore").GetInt32();
                 int trains = p.GetProperty("remainingTrains").GetInt32();
                 int handCnt = p.GetProperty("handCount").GetInt32();
-                string prefix = pid == curTurnId ? "▶ " : "   ";
-                _playersList.Items.Add($"{prefix}{name} [{color}] — {score}đ | Toa: {trains} | Bài: {handCnt}");
+                _playersList.Items.Add(new PlayerRow(name, color, score, trains, handCnt, pid == curTurnId));
 
                 if (pid == myId)
                 {
@@ -678,7 +736,7 @@ public sealed partial class GameForm : Form
 
         _ticketsList.Items.Clear();
         foreach (var t in myTickets)
-            _ticketsList.Items.Add($"• {t.CityACode} ↔ {t.CityBCode} (+{t.Points}đ)");
+            _ticketsList.Items.Add($"• {t.CityACode} ↔ {t.CityBCode} (+{t.Points})");
 
         var faceUp = snap.TryGetProperty("faceUpCards", out var fu)
             ? fu.Deserialize<List<TrainCard>>(Json.Options) ?? []
@@ -722,7 +780,122 @@ public sealed partial class GameForm : Form
         MessageBox.Show($"Mất kết nối tới Server: {reason}", "Mất kết nối");
         Close();
     }
+    // =========================================================================
+    // THẺ NGƯỜI CHƠI (avatar + điểm + toa + bài)
+    // =========================================================================
 
+    sealed record PlayerRow(string Name, string ColorKey, int Score, int Trains, int Cards, bool IsTurn);
+
+    static System.Drawing.Drawing2D.GraphicsPath PlayerCardPath(Rectangle r, int rad)
+    {
+        int d = rad * 2;
+        var p = new System.Drawing.Drawing2D.GraphicsPath();
+        p.AddArc(r.X, r.Y, d, d, 180, 90);
+        p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+        p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+        p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+
+    void DrawPlayerRow(object? sender, DrawItemEventArgs e)
+    {
+        var g = e.Graphics;
+        using (var bg = new SolidBrush(_playersList.BackColor))
+            g.FillRectangle(bg, e.Bounds);
+        if (e.Index < 0 || _playersList.Items[e.Index] is not PlayerRow row) return;
+
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+
+        var baseColor = Palette.GetValueOrDefault(row.ColorKey, Color.Gray);
+        var fg = baseColor.GetBrightness() > 0.62f ? Color.FromArgb(40, 32, 26) : Color.White;
+        var card = Rectangle.Inflate(e.Bounds, -2, -3);
+
+        using var path = PlayerCardPath(card, 8);
+        using (var fill = new SolidBrush(baseColor))
+            g.FillPath(fill, path);
+
+        // dải tối ở dưới chứa toa / bài / điểm
+        var strip = new Rectangle(card.X + 48, card.Bottom - 19, card.Width - 48, 19);
+        g.SetClip(path);
+        using (var sb = new SolidBrush(Color.FromArgb(80, 0, 0, 0)))
+            g.FillRectangle(sb, strip);
+        g.ResetClip();
+
+        using (var border = new Pen(row.IsTurn ? Color.Gold : Color.FromArgb(90, 40, 30, 20), row.IsTurn ? 3f : 1.2f))
+            g.DrawPath(border, path);
+
+        // avatar tròn giống ở sảnh
+        var av = new Rectangle(card.X + 6, card.Y + 4, 38, 38);
+        using (var avFill = new SolidBrush(Theme.Forest))
+            g.FillEllipse(avFill, av);
+        using (var ring = new Pen(Theme.GoldLight, 2.5f))
+            g.DrawEllipse(ring, Rectangle.Inflate(av, -1, -1));
+        string initial = string.IsNullOrWhiteSpace(row.Name) ? "?" : char.ToUpper(row.Name.Trim()[0]).ToString();
+        using (var f = new Font("Segoe UI", 14f, FontStyle.Bold))
+        using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            g.DrawString(initial, f, Brushes.White, av, sf);
+
+        using var fgBrush = new SolidBrush(fg);
+        using var left = new StringFormat
+        {
+            LineAlignment = StringAlignment.Center,
+            Trimming = StringTrimming.EllipsisCharacter,
+            FormatFlags = StringFormatFlags.NoWrap
+        };
+
+        // tên: chỉ vẽ MỘT lần
+        using (var f = new Font("Segoe UI", 10.5f, FontStyle.Bold))
+            g.DrawString(row.Name, f, fgBrush, new RectangleF(card.X + 50, card.Y + 3, card.Width - 58, 24), left);
+
+        // toa / bài / điểm / lượt
+        string stats = $"Toa {row.Trains}   Bài {row.Cards}   Điểm {row.Score}" + (row.IsTurn ? "   ▶ ĐANG ĐI" : "");
+        using (var f = new Font("Segoe UI", 8.5f, FontStyle.Bold))
+            g.DrawString(stats, f, Brushes.White, new RectangleF(strip.X + 6, strip.Y, strip.Width - 8, strip.Height), left);
+    }
+    // =========================================================================
+    // TRÒ CHUYỆN
+    // =========================================================================
+
+    void AppendChat(string name, string text, Color nameColor)
+    {
+        if (IsDisposed) return;
+        _chatLog.SelectionStart = _chatLog.TextLength;
+        _chatLog.SelectionLength = 0;
+        _chatLog.SelectionColor = nameColor;
+        _chatLog.SelectionFont = _chatBold;
+        _chatLog.AppendText($"{name}: ");
+        _chatLog.SelectionColor = Color.FromArgb(40, 32, 26);
+        _chatLog.SelectionFont = _chatLog.Font;
+        _chatLog.AppendText(text + Environment.NewLine);
+        _chatLog.ScrollToCaret();
+    }
+
+    void OnClientMessageReceived(TicketToRide.Shared.Net.Message msg)
+    {
+        if (IsDisposed || msg.Type != MessageTypes.ChatMessage) return;
+        var p = msg.ReadPayload<ChatMessagePayload>();
+        if (p == null) return;
+        bool mine = p.PlayerId == _client?.PlayerId;
+        AppendChat(mine ? "Bạn" : p.Name, p.Text,
+            mine ? Color.FromArgb(34, 100, 60) : Color.FromArgb(46, 108, 178));
+    }
+
+    async Task SendChatAsync()
+    {
+        string text = _chatInput.Text.Trim();
+        if (text.Length == 0) return;
+        _chatInput.Clear();
+
+        if (_isOffline || _client == null)
+        {
+            AppendChat("Bạn", text, Color.FromArgb(34, 100, 60));
+            return;
+        }
+        try { await _client.SendChatAsync(text); }
+        catch (Exception ex) { AppendChat("Hệ thống", $"Không gửi được tin nhắn: {ex.Message}", Color.Firebrick); }
+    }
     // =========================================================================
     // HÀNH ĐỘNG CỦA NGƯỜI CHƠI
     // =========================================================================
@@ -834,29 +1007,35 @@ public sealed partial class GameForm : Form
     // VẼ THẺ BÀI & BẢN ĐỒ VIỆT NAM HÌNH CHỮ S
     // =========================================================================
 
+    
+
+    static string CardCode(TrainCard c) => c.IsLocomotive ? "LOCOMOTIVE" : (c.ColorCode ?? "GRAY");
+    static string CardCaption(string code) => ColorNamesVi.GetValueOrDefault(code, code);
+    static Color CardTextColor(string code) => code is "WHITE" or "YELLOW" or "PINK" ? Color.FromArgb(34, 26, 20) : Color.White;
+
     void RenderFaceUpCards(List<TrainCard> cards, bool canClick)
     {
+        _faceUpPanel.SuspendLayout();
+        foreach (Control old in _faceUpPanel.Controls) old.Dispose();
         _faceUpPanel.Controls.Clear();
         for (int i = 0; i < cards.Count; i++)
         {
             int idx = i;
-            var c = cards[i];
-            string code = c.IsLocomotive ? "LOCOMOTIVE" : (c.ColorCode ?? "GRAY");
-            var btn = new Button
+            string code = CardCode(cards[i]);
+            var card = new CardControl
             {
-                Width = 66,
-                Height = 96,
-                Text = c.IsLocomotive ? "ĐẦU\nMÁY" : code,
-                BackColor = Palette.GetValueOrDefault(code, Color.Gray),
-                ForeColor = code is "WHITE" or "YELLOW" ? Color.Black : Color.White,
-                Font = new Font("Segoe UI", 8f, FontStyle.Bold),
-                FlatStyle = FlatStyle.Flat,
-                Enabled = canClick,
-                Cursor = canClick ? Cursors.Hand : Cursors.Default
+                Width = 64,
+                Height = 92,
+                Margin = new Padding(3),
+                Caption = CardCaption(code),
+                CardColor = Palette.GetValueOrDefault(code, Color.Gray),
+                TextColor = CardTextColor(code),
+                Enabled = canClick
             };
-            btn.Click += async (_, _) => await DrawFaceUpAsync(idx);
-            _faceUpPanel.Controls.Add(btn);
+            card.Click += async (_, _) => { if (card.Enabled) await DrawFaceUpAsync(idx); };
+            _faceUpPanel.Controls.Add(card);
         }
+        _faceUpPanel.ResumeLayout();
     }
 
     void RenderHandCards(List<TrainCard> cards)
@@ -864,32 +1043,31 @@ public sealed partial class GameForm : Form
         var validIds = cards.Select(c => c.CardId).ToHashSet();
         _selectedCardIds.RemoveWhere(id => !validIds.Contains(id));
 
+        _handPanel.SuspendLayout();
+        foreach (Control old in _handPanel.Controls) old.Dispose();
         _handPanel.Controls.Clear();
         foreach (var c in cards)
         {
-            string code = c.IsLocomotive ? "LOCOMOTIVE" : (c.ColorCode ?? "GRAY");
+            string code = CardCode(c);
             bool selected = _selectedCardIds.Contains(c.CardId);
-            var btn = new Button
+            var card = new CardControl
             {
                 Width = 74,
-                Height = 84,
-                Text = (selected ? "✔ " : "") + (c.IsLocomotive ? "ĐẦU\nMÁY" : code),
-                BackColor = Palette.GetValueOrDefault(code, Color.Gray),
-                ForeColor = code is "WHITE" or "YELLOW" ? Color.Black : Color.White,
-                Font = new Font("Segoe UI", 8f, FontStyle.Bold),
-                FlatStyle = FlatStyle.Flat,
+                Height = 80,
                 Margin = new Padding(4, selected ? 0 : 10, 4, 2),
-                Cursor = Cursors.Hand
+                Caption = CardCaption(code),
+                CardColor = Palette.GetValueOrDefault(code, Color.Gray),
+                TextColor = CardTextColor(code),
+                Selected = selected
             };
-            btn.FlatAppearance.BorderSize = selected ? 3 : 1;
-            btn.FlatAppearance.BorderColor = selected ? Color.Gold : Color.DimGray;
-            btn.Click += (_, _) =>
+            card.Click += (_, _) =>
             {
                 if (!_selectedCardIds.Add(c.CardId)) _selectedCardIds.Remove(c.CardId);
                 RenderHandCards(cards);
             };
-            _handPanel.Controls.Add(btn);
+            _handPanel.Controls.Add(card);
         }
+        _handPanel.ResumeLayout();
     }
 
     (float ScaleX, float ScaleY, float OffX, float OffY, float MinX, float MinY, float WorldW, float WorldH) GetMapViewport()
@@ -905,124 +1083,25 @@ public sealed partial class GameForm : Form
         float worldW = Math.Max(1f, maxX - minX);
         float worldH = Math.Max(1f, maxY - minY);
 
-        float padLeft = 145f;
-        float padRight = 155f;
-        float padTop = 44f;
-        float padBottom = 42f;
+        // Chừa chỗ cho tên thành phố ở rìa và chú giải màu ở đáy
+        float padLeft = 55f;
+        float padRight = 60f;
+        float padTop = 40f;
+        float padBottom = 76f;
 
         float availW = Math.Max(140f, _mapCanvas.Width - padLeft - padRight);
         float availH = Math.Max(140f, _mapCanvas.Height - padTop - padBottom);
 
-        // Giữ tỷ lệ chữ S Việt Nam thanh thoát, mở rộng nhẹ chiều ngang để các tuyến miền Bắc/Trung thoáng
-        float baseScale = Math.Min(availW / (worldW * 1.16f), availH / worldH);
-        float scaleX = baseScale * 1.16f;
-        float scaleY = baseScale;
+        // Tỷ lệ đồng đều để bản đồ không bị méo
+        float scale = Math.Min(availW / worldW, availH / worldH);
 
-        float offX = padLeft + (availW - worldW * scaleX) / 2f;
-        float offY = padTop + (availH - worldH * scaleY) / 2f;
-        return (scaleX, scaleY, offX, offY, minX, minY, worldW, worldH);
+        float offX = padLeft + (availW - worldW * scale) / 2f;
+        float offY = padTop + (availH - worldH * scale) / 2f;
+        return (scale, scale, offX, offY, minX, minY, worldW, worldH);
     }
-
-    PointF NormToScreen(float nx, float ny, (float ScaleX, float ScaleY, float OffX, float OffY, float MinX, float MinY, float WorldW, float WorldH) vp)
-        => new(vp.OffX + nx * vp.WorldW * vp.ScaleX, vp.OffY + ny * vp.WorldH * vp.ScaleY);
 
     PointF CityToScreen(City c, (float ScaleX, float ScaleY, float OffX, float OffY, float MinX, float MinY, float WorldW, float WorldH) vp)
         => new(vp.OffX + (c.X - vp.MinX) * vp.ScaleX, vp.OffY + (c.Y - vp.MinY) * vp.ScaleY);
-
-    void DrawVietnamGeography(Graphics g, (float ScaleX, float ScaleY, float OffX, float OffY, float MinX, float MinY, float WorldW, float WorldH) vp)
-    {
-        // Lưới kinh tuyến / vĩ tuyến nhẹ trên biển Đông
-        using (var gridPen = new Pen(Color.FromArgb(45, 92, 132, 162), 1f) { DashStyle = DashStyle.Dot })
-        {
-            for (int x = 60; x < _mapCanvas.Width; x += 90)
-                g.DrawLine(gridPen, x, 0, x, _mapCanvas.Height);
-            for (int y = 60; y < _mapCanvas.Height; y += 90)
-                g.DrawLine(gridPen, 0, y, _mapCanvas.Width, y);
-        }
-
-        // Đường bao lãnh thổ đất liền Việt Nam hình chữ S (tọa độ chuẩn hóa ôm sát các thành phố)
-        var mainlandNorm = new (float X, float Y)[]
-        {
-            (-0.14f, -0.02f), // Tây Bắc (Điện Biên / Lai Châu)
-            ( 0.04f, -0.06f), // Lào Cai / Sa Pa
-            ( 0.34f, -0.09f), // Cực Bắc Lũng Cú - Hà Giang
-            ( 0.66f, -0.07f), // Cao Bằng
-            ( 0.88f, -0.01f), // Móng Cái / Lạng Sơn
-            ( 0.94f,  0.08f), // Vịnh Hạ Long
-            ( 0.72f,  0.14f), // Hải Phòng - Đồ Sơn
-            ( 0.56f,  0.19f), // Nam Định / Ninh Bình
-            ( 0.51f,  0.27f), // Thanh Hóa / Vinh
-            ( 0.67f,  0.35f), // Hà Tĩnh / Đồng Hới
-            ( 0.81f,  0.42f), // Quảng Trị / Huế
-            ( 0.93f,  0.47f), // Đà Nẵng / Hội An
-            ( 1.00f,  0.55f), // Quảng Ngãi
-            ( 1.03f,  0.64f), // Quy Nhơn / Phú Yên
-            ( 1.02f,  0.75f), // Nha Trang / Cam Ranh
-            ( 0.96f,  0.86f), // Phan Rang / Phan Thiết
-            ( 0.72f,  0.90f), // Vũng Tàu / cửa sông Cửu Long
-            ( 0.45f,  0.97f), // Bạc Liêu / Sóc Trăng
-            ( 0.28f,  1.05f), // Mũi Cà Mau
-            ( 0.21f,  1.01f), // Năm Căn
-            ( 0.22f,  0.92f), // Rạch Giá / Kiên Giang
-            ( 0.31f,  0.86f), // Hà Tiên / Châu Đốc
-            ( 0.45f,  0.82f), // Tây Ninh / Bình Phước
-            ( 0.54f,  0.72f), // Đắk Nông / Buôn Ma Thuột
-            ( 0.55f,  0.62f), // Gia Lai / Pleiku
-            ( 0.56f,  0.52f), // Kon Tum / Ngọc Linh
-            ( 0.72f,  0.45f), // Tây Quảng Nam
-            ( 0.61f,  0.39f), // Tây Quảng Bình
-            ( 0.44f,  0.31f), // Tây Nghệ An
-            ( 0.35f,  0.22f), // Tây Thanh Hóa / Hòa Bình
-            ( 0.14f,  0.14f), // Sơn La
-            (-0.08f,  0.07f)  // Sông Đà
-        };
-
-        var mainlandPts = mainlandNorm.Select(p => NormToScreen(p.X, p.Y, vp)).ToArray();
-
-        using var mainlandPath = new GraphicsPath();
-        mainlandPath.AddClosedCurve(mainlandPts, 0.32f);
-
-        // Đổ bóng bờ biển (thềm lục địa xanh ngọc nhạt)
-        using (var shelfPen = new Pen(Color.FromArgb(115, 132, 188, 212), 18f) { LineJoin = LineJoin.Round })
-            g.DrawPath(shelfPen, mainlandPath);
-
-        // Nền đất liền hình chữ S màu ngà ấm
-        using (var landBrush = new SolidBrush(Color.FromArgb(245, 238, 220)))
-            g.FillPath(landBrush, mainlandPath);
-
-        // Đường viền bờ biển & biên giới mảnh sắc nét
-        using (var coastPen = new Pen(Color.FromArgb(148, 134, 108), 2.2f))
-            g.DrawPath(coastPen, mainlandPath);
-
-        // Đảo Phú Quốc
-        var pqCenter = NormToScreen(0.06f, 0.90f, vp);
-        var pqRect = new RectangleF(pqCenter.X - 16f, pqCenter.Y - 22f, 24f, 38f);
-        using (var landBrush = new SolidBrush(Color.FromArgb(245, 238, 220)))
-        using (var coastPen = new Pen(Color.FromArgb(148, 134, 108), 1.8f))
-        {
-            g.FillEllipse(landBrush, pqRect);
-            g.DrawEllipse(coastPen, pqRect);
-        }
-
-        // Quần đảo Hoàng Sa & Trường Sa + nhãn Biển Đông
-        using var seaFont = new Font("Segoe UI", 9.5f, FontStyle.Italic);
-        using var islandFont = new Font("Segoe UI", 7.8f, FontStyle.Italic);
-        using var seaBrush = new SolidBrush(Color.FromArgb(62, 106, 138));
-
-        var hsPt = NormToScreen(1.24f, 0.44f, vp);
-        g.FillEllipse(seaBrush, hsPt.X - 3, hsPt.Y - 3, 5, 5);
-        g.FillEllipse(seaBrush, hsPt.X + 7, hsPt.Y + 2, 4, 4);
-        g.DrawString("Quần đảo Hoàng Sa\n(Việt Nam)", islandFont, seaBrush, hsPt.X - 18, hsPt.Y + 8);
-
-        var bdPt = NormToScreen(1.22f, 0.62f, vp);
-        g.DrawString("BIỂN ĐÔNG", seaFont, seaBrush, bdPt.X - 12, bdPt.Y);
-
-        var tsPt = NormToScreen(1.24f, 0.80f, vp);
-        g.FillEllipse(seaBrush, tsPt.X - 4, tsPt.Y - 2, 5, 5);
-        g.FillEllipse(seaBrush, tsPt.X + 6, tsPt.Y + 4, 4, 4);
-        g.FillEllipse(seaBrush, tsPt.X + 1, tsPt.Y - 8, 4, 4);
-        g.DrawString("Quần đảo Trường Sa\n(Việt Nam)", islandFont, seaBrush, tsPt.X - 18, tsPt.Y + 10);
-    }
 
     (PointF P1, PointF P2, PointF Mid) GetRouteSegment(
         Route r, City ca, City cb, bool hasTwin,
@@ -1043,7 +1122,7 @@ public sealed partial class GameForm : Form
             float len = Math.Max(1f, MathF.Sqrt(dx * dx + dy * dy));
             float nx = -dy / len;
             float ny = dx / len;
-            float shift = r.ParallelIndex == 2 ? 6.5f : -6.5f;
+            float shift = r.ParallelIndex == 2 ? TwinOffset : -TwinOffset;
 
             p1 = new PointF(p1.X + nx * shift, p1.Y + ny * shift);
             p2 = new PointF(p2.X + nx * shift, p2.Y + ny * shift);
@@ -1077,8 +1156,7 @@ public sealed partial class GameForm : Form
 
         var vp = GetMapViewport();
 
-        // 0. Vẽ nền bản đồ địa lý Việt Nam hình chữ S
-        DrawVietnamGeography(g, vp);
+        
 
         var cityLookup = _map.Cities.ToDictionary(c => c.CityCode, c => c);
         var doublePairs = BuildDoubleRoutePairs();
@@ -1117,17 +1195,14 @@ public sealed partial class GameForm : Form
             }
         }
 
-        // 1. Vẽ các tuyến đường & từng đốt toa tàu
-        using var badgeFont = new Font("Segoe UI", 8f, FontStyle.Bold);
-        using var sfCenter = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
-
+        // 1. Vẽ các tuyến đường: mỗi toa là một khối chữ nhật, số khối = độ dài tuyến
         foreach (var r in _map.Routes)
         {
             if (!cityLookup.TryGetValue(r.CityACode, out var ca) || !cityLookup.TryGetValue(r.CityBCode, out var cb))
                 continue;
 
             bool hasTwin = doublePairs.Contains(GetRoutePairKey(r));
-            var (p1, p2, mid) = GetRouteSegment(r, ca, cb, hasTwin, vp);
+            var (p1, p2, _) = GetRouteSegment(r, ca, cb, hasTwin, vp);
 
             string colorKey = string.IsNullOrEmpty(r.ColorCode) ? "GRAY" : r.ColorCode;
             var baseColor = Palette.GetValueOrDefault(colorKey, Color.Gray);
@@ -1135,101 +1210,103 @@ public sealed partial class GameForm : Form
             bool isOwned = routeOwners.TryGetValue(r.RouteCode, out var ownerId) && !string.IsNullOrEmpty(ownerId);
             var ownerColor = isOwned && ownerId != null && playerColors.TryGetValue(ownerId, out var pc) ? pc : Color.DarkRed;
 
-            if (isSelected)
-            {
-                using var glowPen = new Pen(Color.Gold, 10f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawLine(glowPen, p1, p2);
-            }
-
-            int segs = Math.Max(1, (int)r.RouteLength);
             float dx = p2.X - p1.X;
             float dy = p2.Y - p1.Y;
             float totalLen = MathF.Sqrt(dx * dx + dy * dy);
-            float gap = Math.Min(4f, totalLen / (segs * 4f));
+            if (totalLen < 1f) continue;
+            float ux = dx / totalLen, uy = dy / totalLen;
+            float nx = -uy, ny = ux;
 
-            using var segPen = new Pen(isOwned ? ownerColor : baseColor, isOwned ? 6.5f : 5f)
+            // Chừa chỗ cho vòng tròn thành phố ở hai đầu
+            float margin = CityRadius + 3f;
+            float usable = Math.Max(8f, totalLen - 2f * margin);
+            int segs = Math.Max(1, (int)r.RouteLength);
+            float pitch = usable / segs;
+            float gap = Math.Min(3.5f, pitch * 0.2f);
+            float half = RouteThickness / 2f;
+
+            if (isSelected)
             {
-                StartCap = LineCap.Flat,
-                EndCap = LineCap.Flat
-            };
-            using var borderPen = new Pen(Color.FromArgb(65, 50, 40), isOwned ? 8.2f : 6.6f);
+                using var glowPen = new Pen(Color.Gold, RouteThickness + 9f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLine(glowPen, p1.X + ux * (margin - 2f), p1.Y + uy * (margin - 2f),
+                                    p2.X - ux * (margin - 2f), p2.Y - uy * (margin - 2f));
+            }
+
+            using var blockBrush = new SolidBrush(isOwned ? ownerColor : baseColor);
+            using var blockPen = new Pen(isOwned ? Color.FromArgb(20, 16, 12) : Color.FromArgb(150, 40, 32, 26), isOwned ? 2.2f : 1.3f);
 
             for (int i = 0; i < segs; i++)
             {
-                float t0 = (float)i / segs;
-                float t1 = (float)(i + 1) / segs;
-                float padT = totalLen > 1f ? (gap * 0.5f) / totalLen : 0f;
-                if (t1 - t0 > padT * 2.2f)
+                float s0 = margin + i * pitch + gap / 2f;
+                float s1 = margin + (i + 1) * pitch - gap / 2f;
+                var q = new[]
                 {
-                    t0 += padT;
-                    t1 -= padT;
-                }
-                var a = new PointF(p1.X + dx * t0, p1.Y + dy * t0);
-                var b = new PointF(p1.X + dx * t1, p1.Y + dy * t1);
-                g.DrawLine(borderPen, a, b);
-                g.DrawLine(segPen, a, b);
-            }
+                    new PointF(p1.X + ux * s0 + nx * half, p1.Y + uy * s0 + ny * half),
+                    new PointF(p1.X + ux * s1 + nx * half, p1.Y + uy * s1 + ny * half),
+                    new PointF(p1.X + ux * s1 - nx * half, p1.Y + uy * s1 - ny * half),
+                    new PointF(p1.X + ux * s0 - nx * half, p1.Y + uy * s0 - ny * half)
+                };
+                g.FillPolygon(blockBrush, q);
+                g.DrawPolygon(blockPen, q);
 
-            using var badgeBrush = new SolidBrush(isOwned ? ownerColor : Color.FromArgb(255, 252, 244));
-            g.FillEllipse(badgeBrush, mid.X - 9, mid.Y - 9, 18, 18);
-            g.DrawEllipse(isSelected ? Pens.DarkGoldenrod : Pens.DimGray, mid.X - 9, mid.Y - 9, 18, 18);
-            g.DrawString(r.RouteLength.ToString(), badgeFont, isOwned ? Brushes.White : Brushes.Black, mid, sfCenter);
+                if (isOwned)
+                {
+                    // chấm trắng giữa khối: phân biệt tuyến đã chiếm với tuyến cùng màu
+                    float cm = (s0 + s1) / 2f;
+                    g.FillEllipse(Brushes.White, p1.X + ux * cm - 2.5f, p1.Y + uy * cm - 2.5f, 5f, 5f);
+                }
+            }
         }
 
-        // 2. Vẽ các thành phố & nhãn tên tránh đè đường ray
-        using var cityFont = new Font("Segoe UI", 8.5f, FontStyle.Bold);
-        using var labelBg = new SolidBrush(Color.FromArgb(228, 248, 242, 228));
-        using var labelBorder = new Pen(Color.FromArgb(140, 160, 145, 120), 1f);
-        using var cityTextBrush = new SolidBrush(Color.FromArgb(36, 28, 22));
+        // 2. Vẽ thành phố (vòng tròn trắng viền đậm) và tên bên dưới
+        using var cityFont = new Font("Segoe UI", 9f, FontStyle.Bold);
+        using var labelBg = new SolidBrush(Color.FromArgb(215, 240, 234, 214));
+        using var cityTextBrush = new SolidBrush(Color.FromArgb(24, 18, 14));
+        using var cityOutline = new Pen(Color.FromArgb(30, 24, 20), 2.4f);
 
         foreach (var c in _map.Cities)
         {
             var pt = CityToScreen(c, vp);
-            g.FillEllipse(Brushes.DarkRed, pt.X - 5.5f, pt.Y - 5.5f, 11f, 11f);
-            g.DrawEllipse(Pens.White, pt.X - 5.5f, pt.Y - 5.5f, 11f, 11f);
+            var circle = new RectangleF(pt.X - CityRadius, pt.Y - CityRadius, CityRadius * 2f, CityRadius * 2f);
+            g.FillEllipse(Brushes.White, circle);
+            g.DrawEllipse(cityOutline, circle);
+        }
 
+        foreach (var c in _map.Cities)
+        {
+            var pt = CityToScreen(c, vp);
             var textSize = g.MeasureString(c.Name, cityFont);
-            var anchor = CityLabelAnchors.GetValueOrDefault(c.CityCode, LabelAnchor.Right);
-
-            float tx = pt.X + 8f;
-            float ty = pt.Y - textSize.Height / 2f;
-
-            switch (anchor)
-            {
-                case LabelAnchor.Left:
-                    tx = pt.X - textSize.Width - 8f;
-                    break;
-                case LabelAnchor.Top:
-                    tx = pt.X - textSize.Width / 2f;
-                    ty = pt.Y - textSize.Height - 7f;
-                    break;
-                case LabelAnchor.Bottom:
-                    tx = pt.X - textSize.Width / 2f;
-                    ty = pt.Y + 7f;
-                    break;
-                case LabelAnchor.TopLeft:
-                    tx = pt.X - textSize.Width - 5f;
-                    ty = pt.Y - textSize.Height - 4f;
-                    break;
-                case LabelAnchor.TopRight:
-                    tx = pt.X + 6f;
-                    ty = pt.Y - textSize.Height - 4f;
-                    break;
-                case LabelAnchor.BottomRight:
-                    tx = pt.X + 7f;
-                    ty = pt.Y + 5f;
-                    break;
-            }
-
-            tx = Math.Clamp(tx, 4f, Math.Max(4f, _mapCanvas.Width - textSize.Width - 4f));
-            ty = Math.Clamp(ty, 4f, Math.Max(4f, _mapCanvas.Height - textSize.Height - 4f));
-
-            var rect = new RectangleF(tx - 2f, ty, textSize.Width + 4f, textSize.Height);
-            g.FillRectangle(labelBg, rect);
-            g.DrawRectangle(labelBorder, rect.X, rect.Y, rect.Width, rect.Height);
+            float tx = Math.Clamp(pt.X - textSize.Width / 2f, 4f, Math.Max(4f, _mapCanvas.Width - textSize.Width - 4f));
+            float ty = Math.Clamp(pt.Y + CityRadius - 1f, 4f, Math.Max(4f, _mapCanvas.Height - textSize.Height - 4f));
+            g.FillRectangle(labelBg, tx - 2f, ty, textSize.Width + 4f, textSize.Height);
             g.DrawString(c.Name, cityFont, cityTextBrush, tx, ty);
         }
+
+        DrawLegend(g);
     }
+
+    // Chú giải màu tuyến ở góc dưới bản đồ
+    void DrawLegend(Graphics g)
+    {
+        string[] keys = ["RED", "BLUE", "GREEN", "YELLOW", "BLACK", "WHITE", "ORANGE", "PINK", "GRAY"];
+        using var font = new Font("Segoe UI", 9f, FontStyle.Bold);
+        using var textBrush = new SolidBrush(Color.FromArgb(24, 18, 14));
+        using var pen = new Pen(Color.FromArgb(120, 40, 32, 26), 1.2f);
+
+        float x = 16f;
+        float y = _mapCanvas.Height - 30f;
+        foreach (var k in keys)
+        {
+            string name = ColorNamesVi.GetValueOrDefault(k, k);
+            using var br = new SolidBrush(Palette.GetValueOrDefault(k, Color.Gray));
+            g.FillRectangle(br, x, y, 22f, 16f);
+            g.DrawRectangle(pen, x, y, 22f, 16f);
+            var sz = g.MeasureString(name, font);
+            g.DrawString(name, font, textBrush, x + 26f, y + (16f - sz.Height) / 2f);
+            x += 26f + sz.Width + 14f;
+        }
+    }
+    
 
     void OnMapMouseClick(object? sender, MouseEventArgs e)
     {
@@ -1334,7 +1411,157 @@ public sealed partial class GameForm : Form
         _ticketDialogShowing = false;
         onConfirm(chosenCodes);
     }
+    /// Lá bài tự vẽ: chữ luôn nằm gọn trong lá bài, không bao giờ bị cắt ngang một từ.
+    sealed class CardControl : Control
+    {
+        bool _hover, _pressed;
+        [System.ComponentModel.Browsable(false), System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public Color CardColor { get; set; } = Color.Gray;
 
+        [System.ComponentModel.Browsable(false), System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public Color TextColor { get; set; } = Color.White;
+
+        [System.ComponentModel.Browsable(false), System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public string Caption { get; set; } = "";
+
+        [System.ComponentModel.Browsable(false), System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public int? Count { get; set; }
+
+        [System.ComponentModel.Browsable(false), System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public bool Selected { get; set; }
+
+        [System.ComponentModel.Browsable(false), System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+        public bool IsDeck { get; set; }
+
+        public CardControl()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                     ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw |
+                     ControlStyles.Selectable | ControlStyles.StandardClick, true);
+            Cursor = Cursors.Hand;
+        }
+
+        protected override void OnEnabledChanged(EventArgs e)
+        {
+            Cursor = Enabled ? Cursors.Hand : Cursors.Default;
+            Invalidate();
+            base.OnEnabledChanged(e);
+        }
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { _pressed = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
+
+        static GraphicsPath RoundRect(RectangleF r, float radius)
+        {
+            float d = radius * 2f;
+            var p = new GraphicsPath();
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+
+        static Color Mix(Color c, Color with, float t) => Color.FromArgb(c.A,
+            (int)(c.R + (with.R - c.R) * t), (int)(c.G + (with.G - c.G) * t), (int)(c.B + (with.B - c.B) * t));
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+            if (Parent != null) g.Clear(Parent.BackColor);
+            if (Width < 12 || Height < 12) return;
+
+            var fill = CardColor;
+            if (!Enabled) fill = Mix(fill, Color.FromArgb(214, 206, 192), 0.55f);
+            else if (_pressed) fill = Mix(fill, Color.Black, 0.18f);
+            else if (_hover) fill = Mix(fill, Color.White, 0.14f);
+
+            var body = new RectangleF(2.5f, 2.5f, Width - 6f, Height - 6f);
+            using var path = RoundRect(body, 9f);
+            using (var shadow = RoundRect(new RectangleF(body.X + 1.5f, body.Y + 2.5f, body.Width, body.Height), 9f))
+            using (var sb = new SolidBrush(Color.FromArgb(40, 0, 0, 0)))
+                g.FillPath(sb, shadow);
+            using (var fb = new SolidBrush(fill))
+                g.FillPath(fb, path);
+
+            var textColor = Enabled ? TextColor : Mix(TextColor, Color.Gray, 0.5f);
+
+            if (IsDeck)
+            {
+                var inner = RectangleF.Inflate(body, -6f, -6f);
+                using var ip = RoundRect(inner, 6f);
+                using var innerPen = new Pen(Color.FromArgb(Enabled ? 150 : 70, 255, 255, 255), 1.5f);
+                g.DrawPath(innerPen, ip);
+            }
+
+            var borderColor = Selected ? Color.Gold : Color.FromArgb(Enabled ? 90 : 60, 40, 30, 20);
+            using (var bp = new Pen(borderColor, Selected ? 3.5f : 1.5f))
+                g.DrawPath(bp, path);
+
+            var textArea = RectangleF.Inflate(body, -5f, -4f);
+            using var brush = new SolidBrush(textColor);
+
+            if (Count.HasValue)
+            {
+                var top = new RectangleF(textArea.X, textArea.Y + 4f, textArea.Width, textArea.Height * 0.42f);
+                DrawFitted(g, Caption, brush, top, 10.5f, 7f);
+                var bottom = new RectangleF(textArea.X, textArea.Y + textArea.Height * 0.42f, textArea.Width, textArea.Height * 0.58f);
+                DrawFitted(g, Count.Value.ToString(), brush, bottom, 24f, 12f);
+            }
+            else
+            {
+                DrawFitted(g, Caption, brush, textArea, IsDeck ? 14f : 10f, 6.5f);
+            }
+
+            if (Selected)
+            {
+                float cx = body.Right - 14f, cy = body.Y + 12f;
+                using var back = new SolidBrush(Color.Gold);
+                g.FillEllipse(back, cx - 8f, cy - 8f, 16f, 16f);
+                using var tick = new Pen(Color.FromArgb(60, 40, 0), 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawLines(tick, new[] { new PointF(cx - 4f, cy), new PointF(cx - 1f, cy + 3.5f), new PointF(cx + 4.5f, cy - 3.5f) });
+            }
+        }
+
+        // Thử 1 dòng và thu nhỏ dần; vẫn tràn thì tách 2 dòng ở khoảng trắng. Không bao giờ ngắt giữa từ.
+        void DrawFitted(Graphics g, string text, Brush brush, RectangleF area, float maxPt, float minPt)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            using var sf = new StringFormat(StringFormat.GenericTypographic)
+            {
+                Alignment = StringAlignment.Center,
+                LineAlignment = StringAlignment.Center,
+                FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip
+            };
+            string single = text.Replace("\n", " ");
+            string? two = single.Contains(' ') ? single.Replace(' ', '\n') : null;
+            float readable = Math.Max(minPt, Math.Min(maxPt, 8.5f));
+
+            for (float pt = maxPt; pt >= readable; pt -= 0.5f)
+            {
+                using var f = new Font("Segoe UI", pt, FontStyle.Bold);
+                var sz = g.MeasureString(single, f, PointF.Empty, sf);
+                if (sz.Width <= area.Width && sz.Height <= area.Height) { g.DrawString(single, f, brush, area, sf); return; }
+            }
+            if (two != null)
+                for (float pt = maxPt; pt >= minPt; pt -= 0.5f)
+                {
+                    using var f = new Font("Segoe UI", pt, FontStyle.Bold);
+                    var sz = g.MeasureString(two, f, PointF.Empty, sf);
+                    if (sz.Width <= area.Width && sz.Height <= area.Height) { g.DrawString(two, f, brush, area, sf); return; }
+                }
+            for (float pt = readable; pt >= minPt; pt -= 0.5f)
+            {
+                using var f = new Font("Segoe UI", pt, FontStyle.Bold);
+                var sz = g.MeasureString(single, f, PointF.Empty, sf);
+                if (sz.Width <= area.Width || pt <= minPt) { g.DrawString(single, f, brush, area, sf); return; }
+            }
+        }
+    }
     sealed class DoubleBufferedPanel : Panel
     {
         public DoubleBufferedPanel() => DoubleBuffered = true;

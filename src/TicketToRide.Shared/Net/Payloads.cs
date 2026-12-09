@@ -46,3 +46,5 @@ public record DrawCardPayload(string Source, int? Index = null); // "DECK" | "FA
 public record ClaimRoutePayload(string RouteCode, List<Guid> CardIds);
 public record KeepTicketsPayload(List<string> TicketCodes);
 public record SyncRequestPayload(long StateVersion);
+public record ChatPayload(string? Text);
+public record ChatMessagePayload(string PlayerId, string Name, string Text, DateTime SentAtUtc);
