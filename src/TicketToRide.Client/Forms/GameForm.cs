@@ -1160,6 +1160,7 @@ public sealed partial class GameForm : Form
 
         var cityLookup = _map.Cities.ToDictionary(c => c.CityCode, c => c);
         var doublePairs = BuildDoubleRoutePairs();
+        DrawMapBackdrop(g);
 
         var routeOwners = new Dictionary<string, string?>();
         var playerColors = new Dictionary<string, Color>();
@@ -1284,7 +1285,81 @@ public sealed partial class GameForm : Form
 
         DrawLegend(g);
     }
+    // Nền bản đồ: khung viền bo góc + biển + vùng đất bo quanh các thành phố
+    void DrawMapBackdrop(Graphics g)
+    {
+        if (_map.Cities.Count < 3) return;
 
+        var frame = new Rectangle(5, 5, _mapCanvas.Width - 11, _mapCanvas.Height - 11);
+        if (frame.Width < 80 || frame.Height < 80) return;
+
+        var vp = GetMapViewport();
+        using var framePath = PlayerCardPath(frame, 14);
+
+        // biển
+        using (var sea = new SolidBrush(Color.FromArgb(196, 223, 229)))
+            g.FillPath(sea, framePath);
+
+        // vùng đất = bao lồi của các thành phố, bo tròn bằng nét vẽ dày
+        var hull = ConvexHull(_map.Cities.Select(c => CityToScreen(c, vp)).ToList());
+        if (hull.Count >= 3)
+        {
+            g.SetClip(framePath);
+            const float landR = 28f, coast = 4f;
+            foreach (var (extra, color) in new[]
+            {
+            (coast, Color.FromArgb(150, 122, 84)),   // bờ biển (đậm, vẽ trước)
+            (0f,    Color.FromArgb(245, 237, 212))   // đất liền (kem, vẽ sau)
+        })
+            {
+                using var br = new SolidBrush(color);
+                using var pen = new Pen(color, (landR + extra) * 2f)
+                {
+                    LineJoin = System.Drawing.Drawing2D.LineJoin.Round,
+                    StartCap = System.Drawing.Drawing2D.LineCap.Round,
+                    EndCap = System.Drawing.Drawing2D.LineCap.Round
+                };
+                var poly = hull.ToArray();
+                g.FillPolygon(br, poly);
+                g.DrawPolygon(pen, poly);
+            }
+            g.ResetClip();
+        }
+
+        // khung viền: nét nâu đậm + nét vàng mảnh bên trong
+        using (var outer = new Pen(Color.FromArgb(92, 64, 38), 3f))
+            g.DrawPath(outer, framePath);
+        var inner = Rectangle.Inflate(frame, -5, -5);
+        using (var innerPath = PlayerCardPath(inner, 10))
+        using (var gold = new Pen(Color.FromArgb(150, 201, 162, 60), 1.2f))
+            g.DrawPath(gold, innerPath);
+    }
+
+    // Bao lồi (monotone chain)
+    static List<PointF> ConvexHull(List<PointF> pts)
+    {
+        var s = pts.OrderBy(p => p.X).ThenBy(p => p.Y).ToList();
+        if (s.Count < 3) return s;
+        static float Cross(PointF o, PointF a, PointF b) => (a.X - o.X) * (b.Y - o.Y) - (a.Y - o.Y) * (b.X - o.X);
+
+        var lower = new List<PointF>();
+        foreach (var p in s)
+        {
+            while (lower.Count >= 2 && Cross(lower[^2], lower[^1], p) <= 0) lower.RemoveAt(lower.Count - 1);
+            lower.Add(p);
+        }
+        var upper = new List<PointF>();
+        for (int i = s.Count - 1; i >= 0; i--)
+        {
+            var p = s[i];
+            while (upper.Count >= 2 && Cross(upper[^2], upper[^1], p) <= 0) upper.RemoveAt(upper.Count - 1);
+            upper.Add(p);
+        }
+        lower.RemoveAt(lower.Count - 1);
+        upper.RemoveAt(upper.Count - 1);
+        lower.AddRange(upper);
+        return lower;
+    }
     // Chú giải màu tuyến ở góc dưới bản đồ
     void DrawLegend(Graphics g)
     {
