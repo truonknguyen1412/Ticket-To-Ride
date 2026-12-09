@@ -96,6 +96,7 @@ public sealed class Dispatcher
             case MessageTypes.DrawCard:
             case MessageTypes.ClaimRoute:
             case MessageTypes.DrawTickets:
+            case MessageTypes.Chat:
                 Forward(conn, session, msg);
                 break;
             default:

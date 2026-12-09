@@ -242,6 +242,7 @@ public sealed class GameClient : IDisposable
     public Task ClaimRouteAsync(string routeCode, IEnumerable<Guid> cardIds) =>
         RequestAsync(MessageTypes.ClaimRoute, new ClaimRoutePayload(routeCode, cardIds.ToList()));
     public Task DrawTicketsAsync() => RequestAsync(MessageTypes.DrawTickets);
+    public Task SendChatAsync(string text) => SendAsync(MessageTypes.Chat, new ChatPayload(text));
     public Task KeepTicketsAsync(IEnumerable<string> ticketCodes) =>
         RequestAsync(MessageTypes.KeepTickets, new KeepTicketsPayload(ticketCodes.ToList()));
 

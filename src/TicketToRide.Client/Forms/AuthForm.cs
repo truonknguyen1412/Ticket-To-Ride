@@ -40,6 +40,7 @@ public partial class AuthForm : Form
         // Đưa các ô nhập lên trên nhãn để nhãn không che đường viền
         foreach (var t in new[] { _txtUsername, _txtEmail, _txtPassword, _txtConfirmPassword })
             t.BringToFront();
+        HookEnterNavigation();
         Theme.FixTextRendering(this);
         SwitchMode(AuthMode.Login);
     }
@@ -416,7 +417,27 @@ public partial class AuthForm : Form
             _lnkSwitchMode.Location = new Point(left, 440);
         }
     }
+    // Enter: sang ô kế tiếp; ở ô cuối cùng thì gửi luôn (đăng nhập / đăng ký / quên mật khẩu)
+    private void HookEnterNavigation()
+    {
+        var order = new[] { _txtUsername, _txtEmail, _txtPassword, _txtConfirmPassword };
+        foreach (var box in order)
+        {
+            box.KeyDown += async (s, e) =>
+            {
+                if (e.KeyCode != Keys.Enter) return;
+                e.SuppressKeyPress = true;   // chặn tiếng "ding"
+                e.Handled = true;
 
+                var visible = order.Where(t => t.Visible).ToList();
+                int i = visible.IndexOf((TextBox)s!);
+                if (i >= 0 && i < visible.Count - 1)
+                    visible[i + 1].Focus();
+                else if (_btnPrimary.Enabled)
+                    await HandlePrimaryActionAsync();
+            };
+        }
+    }
     private async Task HandlePrimaryActionAsync()
     {
         var email = _txtEmail.Text.Trim();
