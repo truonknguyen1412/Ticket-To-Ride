@@ -1360,6 +1360,7 @@ public sealed partial class GameForm : Form
         lower.AddRange(upper);
         return lower;
     }
+
     // Chú giải màu tuyến ở góc dưới bản đồ
     void DrawLegend(Graphics g)
     {
