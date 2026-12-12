@@ -26,6 +26,9 @@ public sealed partial class GameForm : Form
     bool _ticketDialogShowing;
     bool _endedDialogShowing;
     bool _botLoopRunning;
+    bool _voluntaryLeftMatch;
+    bool _disconnectedClosing;
+    public bool ExitApplicationForReconnect { get; private set; }
     RichTextBox _chatLog = null!;
     TextBox _chatInput = null!;
     Font _chatBold = null!;
@@ -444,6 +447,64 @@ public sealed partial class GameForm : Form
         }
     }
 
+    protected override void OnFormClosing(FormClosingEventArgs e)
+    {
+        if (e.CloseReason == CloseReason.UserClosing && !_endedDialogShowing && !_voluntaryLeftMatch && !_disconnectedClosing)
+        {
+            if (_isOffline)
+            {
+                if (_offlineState != null && !_offlineState.IsGameEnded())
+                {
+                    var res = MessageBox.Show(
+                        this,
+                        "Bạn có chắc muốn thoát ván đấu offline này và quay về sảnh?",
+                        "Xác nhận thoát trận",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Question);
+                    if (res != DialogResult.Yes)
+                    {
+                        e.Cancel = true;
+                        return;
+                    }
+                }
+            }
+            else
+            {
+                var choice = MessageBox.Show(
+                    this,
+                    "Trận đấu trực tuyến vẫn đang diễn ra!\n\n" +
+                    "• Chọn [Yes] để THOÁT ỨNG DỤNG tạm thời (giữ chỗ 60 giây để tự động nối lại trận khi mở lại app).\n" +
+                    "• Chọn [No] để RỜI TRẬN HẲN (chấp nhận xử thua và quay về sảnh).\n" +
+                    "• Chọn [Cancel] để ở lại bàn cờ.",
+                    "Đang trong trận đấu",
+                    MessageBoxButtons.YesNoCancel,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button3);
+
+                if (choice == DialogResult.Cancel)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+
+                if (choice == DialogResult.Yes)
+                {
+                    ExitApplicationForReconnect = true;
+                }
+                else if (choice == DialogResult.No)
+                {
+                    _voluntaryLeftMatch = true;
+                    if (_client != null)
+                    {
+                        try { _ = _client.LeaveRoomAsync(); } catch { }
+                    }
+                }
+            }
+        }
+
+        base.OnFormClosing(e);
+    }
+
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         _backdropCache?.Dispose();
@@ -592,7 +653,7 @@ public sealed partial class GameForm : Form
         _btnDrawDeck.Enabled = canAct;
         _btnDrawTickets.Enabled = canAct && gs.CardsDrawnThisTurn == 0;
         _btnClaimRoute.Enabled = canAct && gs.CardsDrawnThisTurn == 0;
-        
+
 
         _playersList.Items.Clear();
         for (int i = 0; i < gs.Players.Count; i++)
@@ -726,6 +787,13 @@ public sealed partial class GameForm : Form
     void OnOnlineSnapshotReceived(JsonElement snap)
     {
         if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            var clone = snap.Clone();
+            BeginInvoke(() => OnOnlineSnapshotReceived(clone));
+            return;
+        }
+
         _onlineSnapshot = snap.Clone();
         string myId = _client?.PlayerId ?? "";
         string curTurnId = snap.TryGetProperty("currentTurnPlayerId", out var ct) ? ct.GetString() ?? "" : "";
@@ -745,7 +813,7 @@ public sealed partial class GameForm : Form
         _btnDrawDeck.Enabled = myTurn;
         _btnDrawTickets.Enabled = myTurn && drawn == 0;
         _btnClaimRoute.Enabled = myTurn && drawn == 0;
-        
+
         _playersList.Items.Clear();
         List<TrainCard> myHand = [];
         List<DestinationTicket> myTickets = [];
@@ -798,6 +866,13 @@ public sealed partial class GameForm : Form
     void OnOnlineGameEnded(JsonElement? payload)
     {
         if (_endedDialogShowing || IsDisposed) return;
+        if (InvokeRequired)
+        {
+            JsonElement? copy = payload?.Clone();
+            BeginInvoke(() => OnOnlineGameEnded(copy));
+            return;
+        }
+
         _endedDialogShowing = true;
         _turnCountdownTimer.Stop();
         string summary = "Trận đấu đã kết thúc! Hệ thống đã lưu điểm vào hồ sơ.";
@@ -815,6 +890,13 @@ public sealed partial class GameForm : Form
     void OnOnlineDisconnected(string reason)
     {
         if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => OnOnlineDisconnected(reason));
+            return;
+        }
+
+        _disconnectedClosing = true;
         _turnCountdownTimer.Stop();
         MessageBox.Show($"Mất kết nối tới Server: {reason}", "Mất kết nối");
         Close();
@@ -894,7 +976,7 @@ public sealed partial class GameForm : Form
             g.DrawString(stats, f, Brushes.White, new RectangleF(strip.X + 6, strip.Y, strip.Width - 8, strip.Height), left);
     }
     // Mỗi vé nhiệm vụ = một tấm vé nhỏ: tròn trạng thái + tuyến + thẻ "Hoàn thành / Chưa hoàn thành"
-    
+
     TicketStack.Item MakeTicketItem(DestinationTicket t, bool done)
     {
         string Name(string code) => _map.Cities.FirstOrDefault(c => c.CityCode == code)?.Name ?? code;
@@ -921,6 +1003,12 @@ public sealed partial class GameForm : Form
     void OnClientMessageReceived(TicketToRide.Shared.Net.Message msg)
     {
         if (IsDisposed || msg.Type != MessageTypes.ChatMessage) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => OnClientMessageReceived(msg));
+            return;
+        }
+
         var p = msg.ReadPayload<ChatMessagePayload>();
         if (p == null) return;
         bool mine = p.PlayerId == _client?.PlayerId;
@@ -1042,6 +1130,7 @@ public sealed partial class GameForm : Form
         if (MessageBox.Show("Bạn có chắc muốn rời khỏi trận đấu này?", "Xác nhận", MessageBoxButtons.YesNo) != DialogResult.Yes)
             return;
 
+        _voluntaryLeftMatch = true;
         if (!_isOffline && _client != null)
         {
             try { await _client.LeaveRoomAsync(); } catch { }
@@ -1053,7 +1142,7 @@ public sealed partial class GameForm : Form
     // VẼ THẺ BÀI & BẢN ĐỒ VIỆT NAM HÌNH CHỮ S
     // =========================================================================
 
-    
+
 
     static string CardCode(TrainCard c) => c.IsLocomotive ? "LOCOMOTIVE" : (c.ColorCode ?? "GRAY");
     static string CardCaption(string code) => ColorNamesVi.GetValueOrDefault(code, code);

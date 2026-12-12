@@ -1053,12 +1053,8 @@ public partial class LobbyForm : Form
         StopMatchSearchUi();
         _statusTimer.Stop();
 
-        if (!_voluntaryLogout && !_kickedByOtherDevice && _client != null && !_gameFormOpened)
-        {
-            _voluntaryLogout = true;
-            try { _ = Task.Run(async () => { try { await _client.LogoutAsync(); } catch { } }); } catch { }
-        }
-
+        // Không tự động gọi LogoutAsync() khi bấm X đóng cửa sổ để giữ ResumeToken cho Auto-Reconnect.
+        // Token chỉ bị thu hồi khi người chơi bấm nút "Đăng xuất" (_voluntaryLogout == true).
         if (_client != null)
         {
             _client.MessageReceived -= OnServerMessageReceived;
@@ -1071,6 +1067,13 @@ public partial class LobbyForm : Form
 
     private void OnClientRoomUpdated(RoomUpdatedPayload room)
     {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => OnClientRoomUpdated(room));
+            return;
+        }
+
         ApplyRoomUpdate(room);
         if (room.Status == WireStatus.InGame && !_gameFormOpened)
             OpenOnlineGameBoard();
@@ -1078,6 +1081,13 @@ public partial class LobbyForm : Form
 
     private void OnClientGameSnapshotUpdated(System.Text.Json.JsonElement _)
     {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => OnClientGameSnapshotUpdated(_));
+            return;
+        }
+
         if (!_gameFormOpened)
             OpenOnlineGameBoard();
     }
@@ -1103,11 +1113,24 @@ public partial class LobbyForm : Form
         StopMatchSearchUi();
         ClearReadyCheckLine();
         Hide();
+        bool exitForReconnect = false;
         using (var gameForm = new GameForm(_client))
         {
             gameForm.ShowDialog(this);
+            exitForReconnect = gameForm.ExitApplicationForReconnect;
         }
         _gameFormOpened = false;
+
+        if (exitForReconnect)
+        {
+            if (!IsDisposed)
+            {
+                DialogResult = DialogResult.Cancel;
+                Close();
+            }
+            return;
+        }
+
         if (!IsDisposed && !_kickedByOtherDevice && !_voluntaryLogout)
         {
             Show();
@@ -1118,6 +1141,13 @@ public partial class LobbyForm : Form
 
     private void OnServerMessageReceived(NetMessage msg)
     {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => OnServerMessageReceived(msg));
+            return;
+        }
+
         switch (msg.Type)
         {
             case MessageTypes.RoomUpdated:
@@ -1296,6 +1326,13 @@ public partial class LobbyForm : Form
     }
     private void OnServerDisconnected(string reason)
     {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            BeginInvoke(() => OnServerDisconnected(reason));
+            return;
+        }
+
         if (_voluntaryLogout || _kickedByOtherDevice) return;
         StopMatchSearchUi();
         _isReadyCheckRoom = false;

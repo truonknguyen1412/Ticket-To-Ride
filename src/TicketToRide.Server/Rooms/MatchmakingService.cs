@@ -42,6 +42,9 @@ public sealed class MatchmakingService
     const int SpreadIntervalSeconds = 10;
     const int MaxRankSpread = 300;
 
+    // Cửa sổ gom nhóm ngắn (5s) khi mới có 2-3 người để kịp ghép đủ 3-4 người cùng lúc (đủ 4 người thì nổ trận ngay)
+    const int GatherWindowSeconds = 5;
+
     public MatchmakingService(RoomManager rooms, ServerLogger log, AccountStore? accounts = null)
     {
         _rooms = rooms;
@@ -512,16 +515,25 @@ public sealed class MatchmakingService
 
         if (queue.Count < Protocol.MinPlayers) return;
 
+        var now = DateTime.UtcNow;
         List<QueueEntry>? group = null;
 
         if (!isRanked)
         {
             int take = Math.Min(Protocol.MaxPlayers, queue.Count);
-            group = queue.Take(take).ToList();
+            var candidates = queue
+                .OrderBy(x => x.EnqueuedAtUtc)
+                .Take(take)
+                .ToList();
+
+            double earliestWaitedSec = (now - candidates[0].EnqueuedAtUtc).TotalSeconds;
+            if (candidates.Count >= Protocol.MaxPlayers || earliestWaitedSec >= GatherWindowSeconds)
+            {
+                group = candidates;
+            }
         }
         else
         {
-            var now = DateTime.UtcNow;
             foreach (var anchor in queue.OrderBy(x => x.EnqueuedAtUtc))
             {
                 int waitedSec = Math.Max(0, (int)(now - anchor.EnqueuedAtUtc).TotalSeconds);
@@ -536,8 +548,12 @@ public sealed class MatchmakingService
 
                 if (candidates.Count >= Protocol.MinPlayers)
                 {
-                    group = candidates;
-                    break;
+                    double earliestWaitedSec = (now - candidates.Min(x => x.EnqueuedAtUtc)).TotalSeconds;
+                    if (candidates.Count >= Protocol.MaxPlayers || earliestWaitedSec >= GatherWindowSeconds)
+                    {
+                        group = candidates;
+                        break;
+                    }
                 }
             }
         }

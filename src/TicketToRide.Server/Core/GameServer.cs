@@ -27,7 +27,7 @@ public sealed class GameServer
         _sessions = new SessionManager(log);
         _accounts = new AccountStore(options.SqlConnectionString);
         _matchPersistence = new SqlMatchPersistence(_accounts, options.SqlConnectionString, log);
-        _rooms = new RoomManager(_sessions, _matchPersistence);
+        _rooms = new RoomManager(_sessions, _matchPersistence, log);
         _matchmaking = new MatchmakingService(_rooms, log);
 
         IIdentityProvider? idp = options.FirebaseApiKey != null ? new FirebaseIdentityProvider(options.FirebaseApiKey) : null;
@@ -76,6 +76,68 @@ public sealed class GameServer
         _listener = null;
         foreach (var c in _connections.Values) c.Close();
         _log.Info("HE THONG", "Server đã dừng");
+    }
+
+    /// <summary>
+    /// Thực thi lệnh quản trị trực tiếp từ cửa sổ Console. Trả về false nếu người vận hành yêu cầu dừng server.
+    /// </summary>
+    public bool ExecuteConsoleCommand(string? raw)
+    {
+        var cmd = (raw ?? "").Trim();
+        if (string.IsNullOrEmpty(cmd)) return true;
+
+        var parts = cmd.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+        switch (parts[0].ToLowerInvariant())
+        {
+            case "/help":
+                _log.Info("LENH", "Các lệnh hỗ trợ: /rooms | /watch <MaPhong|all> | /loglevel <debug|step|info|warn|error> | /clear | /stop");
+                break;
+
+            case "/rooms":
+                var list = _rooms.GetAllRoomsSnapshot();
+                _log.Info("LENH", $"Tổng số phòng đang quản lý: {list.Count} | Kết nối TCP: {_connections.Count} | Phiên online: {_sessions.Count}");
+                foreach (var r in list)
+                    _log.Info("LENH", $"  - Phòng {r.Code} | Trạng thái: {r.Status} | Người chơi: {r.MemberCount}/{Protocol.MaxPlayers} | StateVer: {r.StateVersion}");
+                break;
+
+            case "/watch":
+                if (parts.Length < 2 || parts[1].Equals("all", StringComparison.OrdinalIgnoreCase))
+                {
+                    _log.WatchRoomCode = null;
+                    _log.Ok("LENH", "Đã tắt lọc phòng -> hiển thị log tất cả các phòng.");
+                }
+                else
+                {
+                    _log.WatchRoomCode = parts[1].Trim();
+                    _log.Ok("LENH", $"Chỉ hiển thị log chi tiết của phòng {_log.WatchRoomCode} (vẫn hiện Warn/Error toàn cục).");
+                }
+                break;
+
+            case "/loglevel":
+                if (parts.Length >= 2 && Enum.TryParse<LogKind>(parts[1].Trim(), true, out var lvl))
+                {
+                    _log.MinLevel = lvl;
+                    _log.Ok("LENH", $"Đã đặt mức log tối thiểu: {lvl}");
+                }
+                else
+                {
+                    _log.Warn("LENH", "Cú pháp: /loglevel <debug|step|info|warn|error>");
+                }
+                break;
+
+            case "/clear":
+                Console.Clear();
+                break;
+
+            case "/stop":
+            case "/exit":
+                return false;
+
+            default:
+                _log.Warn("LENH", $"Không nhận diện được lệnh '{parts[0]}'. Gõ /help để xem hướng dẫn.");
+                break;
+        }
+        return true;
     }
 
     async Task AcceptLoopAsync(TcpListener listener, CancellationToken ct)

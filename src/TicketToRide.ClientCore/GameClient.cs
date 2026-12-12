@@ -15,7 +15,7 @@ public sealed class ServerErrorException : Exception
 
 public sealed class GameClient : IDisposable
 {
-    readonly SynchronizationContext? _ui = SynchronizationContext.Current;
+    SynchronizationContext? _ui;
     readonly ConcurrentDictionary<string, TaskCompletionSource<Message>> _pending = new();
     readonly SemaphoreSlim _writeLock = new(1, 1);
 
@@ -26,6 +26,11 @@ public sealed class GameClient : IDisposable
     int _port;
     string? _playerName;
     int _connVersion;
+
+    public GameClient(SynchronizationContext? uiContext = null)
+    {
+        _ui = uiContext ?? SynchronizationContext.Current;
+    }
 
     public string? PlayerId { get; private set; }
     public string? PlayerName { get; private set; }
@@ -42,6 +47,12 @@ public sealed class GameClient : IDisposable
     public event Action<JsonElement?>? GameEnded;
     public event Action<string>? Disconnected;
 
+    void CaptureUiContext()
+    {
+        if (_ui == null && SynchronizationContext.Current != null)
+            _ui = SynchronizationContext.Current;
+    }
+
     static string GetClientMapVersion()
     {
         try { return MapData.Load().MapVersion; }
@@ -50,6 +61,7 @@ public sealed class GameClient : IDisposable
 
     public async Task ConnectAsync(string host, int port, string playerName)
     {
+        CaptureUiContext();
         _host = host;
         _port = port;
         _playerName = playerName;
@@ -59,25 +71,34 @@ public sealed class GameClient : IDisposable
 
     public async Task ConnectAnonymousAsync(string host, int port)
     {
+        CaptureUiContext();
         _host = host;
         _port = port;
         await OpenAsync();
     }
 
-    public async Task<WelcomePayload> LoginAsync(string firebaseIdToken) =>
-        ApplyWelcome(await RequestAsync(MessageTypes.AuthLogin, new AuthLoginPayload(firebaseIdToken), 20_000));
+    public async Task<WelcomePayload> LoginAsync(string firebaseIdToken)
+    {
+        CaptureUiContext();
+        return ApplyWelcome(await RequestAsync(MessageTypes.AuthLogin, new AuthLoginPayload(firebaseIdToken), 20_000));
+    }
 
-    public async Task<WelcomePayload> RegisterAsync(string firebaseIdToken, string username) =>
-        ApplyWelcome(await RequestAsync(MessageTypes.AuthRegister, new AuthRegisterPayload(firebaseIdToken, username), 20_000));
+    public async Task<WelcomePayload> RegisterAsync(string firebaseIdToken, string username)
+    {
+        CaptureUiContext();
+        return ApplyWelcome(await RequestAsync(MessageTypes.AuthRegister, new AuthRegisterPayload(firebaseIdToken, username), 20_000));
+    }
 
     public async Task<string> ForgotPasswordAsync(string email)
     {
         var r = await RequestAsync(MessageTypes.AuthForgot, new AuthForgotPayload(email), 20_000);
         return r.ReadPayload<AuthAckPayload>()?.Message ?? "Đã gửi email đặt lại mật khẩu.";
     }
+
     /// <summary>Ném ServerErrorException (NAME_TAKEN) nếu tên đã có người dùng.</summary>
     public Task CheckUsernameAsync(string username) =>
         RequestAsync(MessageTypes.CheckUsername, new CheckUsernamePayload(username), 15_000);
+
     // ---------------- bạn bè
     public async Task<FriendListPayload> GetFriendsAsync()
     {
@@ -110,6 +131,7 @@ public sealed class GameClient : IDisposable
 
     public async Task ResumeAsync(string host, int port, string resumeToken)
     {
+        CaptureUiContext();
         _host = host;
         _port = port;
         ResumeToken = resumeToken;
@@ -145,6 +167,7 @@ public sealed class GameClient : IDisposable
 
     public async Task ReconnectAsync()
     {
+        CaptureUiContext();
         if (string.IsNullOrWhiteSpace(_host) || string.IsNullOrWhiteSpace(ResumeToken))
             throw new InvalidOperationException("Chưa từng kết nối thành công hoặc thiếu ResumeToken");
         await OpenAsync();
@@ -168,6 +191,7 @@ public sealed class GameClient : IDisposable
 
     async Task OpenAsync()
     {
+        CaptureUiContext();
         Close();
         int ver = Interlocked.Increment(ref _connVersion);
         var tcp = new TcpClient { NoDelay = true };
@@ -201,10 +225,15 @@ public sealed class GameClient : IDisposable
         _stream = null;
     }
 
-    public Task SendAsync(string type, object? payload = null) => WriteAsync(Message.Create(type, payload));
+    public Task SendAsync(string type, object? payload = null)
+    {
+        CaptureUiContext();
+        return WriteAsync(Message.Create(type, payload));
+    }
 
     public async Task<Message> RequestAsync(string type, object? payload = null, int timeoutMs = 10_000)
     {
+        CaptureUiContext();
         var reqId = Guid.NewGuid().ToString("N");
         var tcs = new TaskCompletionSource<Message>(TaskCreationOptions.RunContinuationsAsynchronously);
         _pending[reqId] = tcs;
@@ -342,7 +371,7 @@ public sealed class GameClient : IDisposable
                         {
                             if (CurrentStateVersion > 0 && nextVer > CurrentStateVersion + 1)
                             {
-                                _ = RequestSyncAsync(CurrentStateVersion);
+                                _ = SafeRequestSyncAsync(CurrentStateVersion);
                                 return;
                             }
                             CurrentStateVersion = nextVer;
@@ -357,6 +386,12 @@ public sealed class GameClient : IDisposable
                     break;
                 }
         }
+    }
+
+    async Task SafeRequestSyncAsync(long stateVersion)
+    {
+        try { await RequestSyncAsync(stateVersion); }
+        catch { }
     }
 
     async Task HeartbeatLoopAsync(int version, CancellationToken ct)

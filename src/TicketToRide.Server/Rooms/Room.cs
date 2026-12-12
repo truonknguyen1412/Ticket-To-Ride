@@ -49,6 +49,7 @@ public sealed class Room
     readonly bool _isMatchReadyCheck; // true = Ghép trận (Rank/Casual), false = Tạo phòng bạn bè
     readonly bool _isRankedMatch;
     readonly MatchmakingService? _matchmaking;
+    readonly ServerLogger? _log;
     readonly List<Member> _members = new();
     readonly List<Session> _leftMatchSessions = new();
     readonly Dictionary<(string PlayerId, string ReqId), string> _processed = new();
@@ -77,7 +78,8 @@ public sealed class Room
         IMatchPersistence? persistence = null,
         bool isMatchReadyCheck = false,
         bool isRankedMatch = false,
-        MatchmakingService? matchmaking = null)
+        MatchmakingService? matchmaking = null,
+        ServerLogger? log = null)
     {
         Code = code;
         HostId = host.PlayerId;
@@ -89,7 +91,8 @@ public sealed class Room
         _isMatchReadyCheck = isMatchReadyCheck;
         _isRankedMatch = isRankedMatch;
         _matchmaking = matchmaking;
-        _members.Add(new Member(host));
+        _log = log;
+        lock (_members) { _members.Add(new Member(host)); }
     }
 
     public string Code { get; }
@@ -97,7 +100,12 @@ public sealed class Room
     /// <summary>true = phòng "Tạo phòng" chơi với bạn bè (không phải ghép trận).</summary>
     public bool IsFriendRoom => !_isMatchReadyCheck;
     public RoomStatus Status { get; private set; } = RoomStatus.Lobby;
+    public int CurrentStateVersion => _engine?.StateVersion ?? 0;
     public IReadOnlyList<Member> Members => _members;
+    public IReadOnlyList<Member> GetMembersSnapshot()
+    {
+        lock (_members) { return _members.ToArray(); }
+    }
     public Member? GetMember(string playerId) => Find(playerId);
 
     public string WireRoomStatus => Status switch
@@ -117,7 +125,7 @@ public sealed class Room
             try { await HandleAsync(cmd); }
             catch (Exception ex)
             {
-                Console.Error.WriteLine($"[Room {Code}] {ex}");
+                LogError(ex.ToString());
                 if (cmd is ClientMessage c)
                     SendError(c.Session, c.Msg, ErrorCodes.InternalError, "Lỗi nội bộ của server");
             }
@@ -217,7 +225,7 @@ public sealed class Room
         if (_sqlPersistence != null)
         {
             try { _dbRoomId = await _sqlPersistence.EnsureRoomCreatedAsync(Code, host, (byte)Protocol.MaxPlayers); }
-            catch (Exception ex) { Console.Error.WriteLine($"[Room {Code}] Lỗi lưu CreateRoom: {ex.Message}"); }
+            catch (Exception ex) { LogError($"Lỗi lưu CreateRoom: {ex.Message}"); }
         }
 
         SendAck(host, msg, new AckPayload(Code));
@@ -241,7 +249,7 @@ public sealed class Room
         { SendError(s, msg, ErrorCodes.NameTaken, "Tên người chơi đã có trong phòng"); return; }
 
         if (s.Conn != null) s.State = ConnState.Connected;
-        _members.Add(new Member(s) { Ready = false });
+        lock (_members) { _members.Add(new Member(s) { Ready = false }); }
         _manager.Bind(s, Code);
 
         if (_sqlPersistence != null)
@@ -251,7 +259,7 @@ public sealed class Room
                 _dbRoomId ??= await _sqlPersistence.EnsureRoomCreatedAsync(Code, _members[0].Session, (byte)Protocol.MaxPlayers);
                 await _sqlPersistence.SyncRoomPlayerAsync(_dbRoomId, Code, s, "Joined");
             }
-            catch (Exception ex) { Console.Error.WriteLine($"[Room {Code}] Lỗi lưu JoinRoom: {ex.Message}"); }
+            catch (Exception ex) { LogError($"Lỗi lưu JoinRoom: {ex.Message}"); }
         }
 
         SendAck(s, msg, new AckPayload(Code));
@@ -344,7 +352,7 @@ public sealed class Room
         if (_sqlPersistence != null)
         {
             try { _dbMatchId = await _sqlPersistence.StartMatchAsync(_dbRoomId, Code, _members, fullSnap); }
-            catch (Exception ex) { Console.Error.WriteLine($"[Room {Code}] Lỗi lưu StartGame: {ex.Message}"); }
+            catch (Exception ex) { LogError($"Lỗi lưu StartGame: {ex.Message}"); }
         }
 
         ResetTurnTimerIfNeeded();
@@ -419,7 +427,7 @@ public sealed class Room
             .Where(x => x.Session.Conn != null && x.Session.State == ConnState.Connected)
             .ToList();
 
-        Console.WriteLine($"[Room {Code}] Hủy ReadyCheck (chưa bắt đầu ván) do {exitedMember.Session.PlayerName} thoát -> {survivors.Count} người còn lại tiếp tục ghép trận.");
+        LogInfo($"Hủy ReadyCheck (chưa bắt đầu ván) do {exitedMember.Session.PlayerName} thoát -> {survivors.Count} người còn lại tiếp tục ghép trận.");
         RequeueSurvivorsToMatchmaking(survivors);
         await CloseAsync("Cancelled");
     }
@@ -449,7 +457,7 @@ public sealed class Room
             RemoveMember(bad);
         }
 
-        Console.WriteLine($"[Room {Code}] Hết giờ ReadyCheck (chưa bắt đầu ván) -> {readyMembers.Count} người tiếp tục ghép trận.");
+        LogInfo($"Hết giờ ReadyCheck (chưa bắt đầu ván) -> {readyMembers.Count} người tiếp tục ghép trận.");
         RequeueSurvivorsToMatchmaking(readyMembers);
         await CloseAsync("Cancelled");
     }
@@ -492,6 +500,7 @@ public sealed class Room
         if (gameEnded)
             await TransitionToEndedAsync(byForfeit: false);
     }
+
     void OnChat(Session s, Message msg)
     {
         if (Find(s.PlayerId) == null) return;
@@ -501,6 +510,7 @@ public sealed class Room
         Broadcast(Message.Create(MessageTypes.ChatMessage,
             new ChatMessagePayload(s.PlayerId, s.PlayerName, text, DateTime.UtcNow)));
     }
+
     void OnSyncRequest(Session s, Message msg)
     {
         if (s.State == ConnState.LeftMatch || Find(s.PlayerId) == null)
@@ -565,7 +575,7 @@ public sealed class Room
         _timers.Remove(s.PlayerId);
         s.State = ConnState.LeftMatch;
         s.RoomCode = null;
-        _members.Remove(m);
+        lock (_members) { _members.Remove(m); }
         if (!_leftMatchSessions.Any(x => x.PlayerId == s.PlayerId))
             _leftMatchSessions.Add(s);
 
@@ -581,7 +591,7 @@ public sealed class Room
         var remainingActive = _members.Where(x => x.Session.State != ConnState.LeftMatch).ToList();
         if (remainingActive.Count == 1)
         {
-            Console.WriteLine($"[Room {Code}] Chỉ còn 1 người chơi ({remainingActive[0].Session.PlayerName}) chưa LeftMatch -> kết thúc ván và xử thắng.");
+            LogInfo($"Chỉ còn 1 người chơi ({remainingActive[0].Session.PlayerName}) chưa LeftMatch -> kết thúc ván và xử thắng.");
             await TransitionToEndedAsync(byForfeit: true);
             return;
         }
@@ -808,7 +818,7 @@ public sealed class Room
                 }
                 catch (Exception ex)
                 {
-                    Console.Error.WriteLine($"[Room {Code}] Lỗi lưu MatchResults khi đối thủ rời trận: {ex.Message}");
+                    LogError($"Lỗi lưu MatchResults khi đối thủ rời trận: {ex.Message}");
                 }
             }
 
@@ -853,7 +863,7 @@ public sealed class Room
             if (mem.Session.Conn != null && mem.Session.State != ConnState.LeftMatch)
                 mem.Session.State = ConnState.Connected;
         }
-        _members.Clear();
+        lock (_members) { _members.Clear(); }
 
         var seq = ++_endedTimerSeq;
         _ = Task.Run(async () =>
@@ -941,7 +951,7 @@ public sealed class Room
 
     void RemoveMember(Member m)
     {
-        _members.Remove(m);
+        lock (_members) { _members.Remove(m); }
         _timers.Remove(m.Session.PlayerId);
         _manager.Unbind(m.Session);
         if (m.Session.Conn != null && m.Session.State != ConnState.LeftMatch)
@@ -982,7 +992,7 @@ public sealed class Room
             _manager.Unbind(m.Session);
             if (m.Session.Conn == null) _sessions.Remove(m.Session, $"phòng {Code} đã đóng");
         }
-        _members.Clear();
+        lock (_members) { _members.Clear(); }
         _timers.Clear();
         _manager.Remove(Code);
         Inbox.Writer.TryComplete();
@@ -1041,5 +1051,17 @@ public sealed class Room
         q.Enqueue(reqId);
         while (q.Count > Protocol.MaxProcessedPerPlayer)
             _processed.Remove((playerId, q.Dequeue()));
+    }
+
+    void LogInfo(string text)
+    {
+        if (_log != null) _log.RoomInfo(Code, text);
+        else Console.WriteLine($"[Room {Code}] {text}");
+    }
+
+    void LogError(string text)
+    {
+        if (_log != null) _log.RoomError(Code, text);
+        else Console.Error.WriteLine($"[Room {Code}] {text}");
     }
 }
