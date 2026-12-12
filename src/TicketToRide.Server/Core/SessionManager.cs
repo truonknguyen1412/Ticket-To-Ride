@@ -44,7 +44,14 @@ public sealed class SessionManager
 
     public Session? FindByAccount(string accountId) =>
         _byAccount.TryGetValue(accountId, out var id) ? FindByPlayer(id) : null;
-
+    /// <summary>Tìm phiên đang online theo AccountId trong SQL (dbo.Accounts).</summary>
+    public Session? FindByDbAccount(Guid dbAccountId)
+    {
+        foreach (var s in _byPlayer.Values)
+            if (s.DbAccountId == dbAccountId && s.Conn != null && s.State == ConnState.Connected)
+                return s;
+        return null;
+    }
     public bool IsExpired(Session s) => DateTime.UtcNow > s.ExpiresAtUtc;
 
     /// <summary>Gia hạn kéo dài thêm TokenLifetime (gọi khi nối lại hoặc khi nhận PING).</summary>

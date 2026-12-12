@@ -446,6 +446,7 @@ public sealed partial class GameForm : Form
 
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
+        _backdropCache?.Dispose();
         _turnCountdownTimer.Stop();
         _turnCountdownTimer.Dispose();
         if (_client != null)
@@ -1137,8 +1138,8 @@ public sealed partial class GameForm : Form
         // Chừa chỗ cho tên thành phố ở rìa và chú giải màu ở đáy
         float padLeft = 55f;
         float padRight = 60f;
-        float padTop = 40f;
-        float padBottom = 76f;
+        float padTop = 66f;
+        float padBottom = 80f;
 
         float availW = Math.Max(140f, _mapCanvas.Width - padLeft - padRight);
         float availH = Math.Max(140f, _mapCanvas.Height - padTop - padBottom);
@@ -1282,7 +1283,10 @@ public sealed partial class GameForm : Form
             }
 
             using var blockBrush = new SolidBrush(isOwned ? ownerColor : baseColor);
-            using var blockPen = new Pen(isOwned ? Color.FromArgb(20, 16, 12) : Color.FromArgb(150, 40, 32, 26), isOwned ? 2.2f : 1.3f);
+            using var blockPen = new Pen(isOwned ? InkBrown : BrownDark, isOwned ? 2.4f : 1.8f) { LineJoin = LineJoin.Round };
+            using var rimPen = new Pen(Color.FromArgb(isOwned ? 130 : 105, 255, 255, 255), 1.2f) { LineJoin = LineJoin.Round };
+            using var shadowBrush = new SolidBrush(Color.FromArgb(45, 60, 35, 20));
+            const float inset = 2.6f;
 
             for (int i = 0; i < segs; i++)
             {
@@ -1295,8 +1299,22 @@ public sealed partial class GameForm : Form
                     new PointF(p1.X + ux * s1 - nx * half, p1.Y + uy * s1 - ny * half),
                     new PointF(p1.X + ux * s0 - nx * half, p1.Y + uy * s0 - ny * half)
                 };
+                g.TranslateTransform(1.5f, 2f);
+                g.FillPolygon(shadowBrush, q);
+                g.ResetTransform();
                 g.FillPolygon(blockBrush, q);
                 g.DrawPolygon(blockPen, q);
+                if (s1 - s0 > inset * 3f)
+                {
+                    var qi = new[]
+                    {
+                        new PointF(p1.X + ux * (s0 + inset) + nx * (half - inset), p1.Y + uy * (s0 + inset) + ny * (half - inset)),
+                        new PointF(p1.X + ux * (s1 - inset) + nx * (half - inset), p1.Y + uy * (s1 - inset) + ny * (half - inset)),
+                        new PointF(p1.X + ux * (s1 - inset) - nx * (half - inset), p1.Y + uy * (s1 - inset) - ny * (half - inset)),
+                        new PointF(p1.X + ux * (s0 + inset) - nx * (half - inset), p1.Y + uy * (s0 + inset) - ny * (half - inset))
+                    };
+                    g.DrawPolygon(rimPen, qi);
+                }
 
                 if (isOwned)
                 {
@@ -1307,27 +1325,39 @@ public sealed partial class GameForm : Form
             }
         }
 
-        // 2. Vẽ thành phố (vòng tròn trắng viền đậm) và tên bên dưới
-        using var cityFont = new Font("Segoe UI", 9f, FontStyle.Bold);
-        using var labelBg = new SolidBrush(Color.FromArgb(215, 240, 234, 214));
-        using var cityTextBrush = new SolidBrush(Color.FromArgb(24, 18, 14));
-        using var cityOutline = new Pen(Color.FromArgb(30, 24, 20), 2.4f);
+        // 2. Thành phố kiểu con dấu + nhãn giấy
+        using var cityFont = new Font("Cambria", 9.5f, FontStyle.Bold);
+        using var labelBg = new SolidBrush(PaperLight);
+        using var labelPen = new Pen(BrownDark, 1.5f);
+        using var cityTextBrush = new SolidBrush(InkBrown);
+        using var ringPen = new Pen(BrownDark, 2.6f);
+        using var goldBrush = new SolidBrush(GoldAccent);
+        using var paperBrush = new SolidBrush(PaperLight);
+        using var darkBrush = new SolidBrush(BrownDark);
 
         foreach (var c in _map.Cities)
         {
             var pt = CityToScreen(c, vp);
+            float ro = CityRadius + 3f;
+            g.FillEllipse(goldBrush, pt.X - ro, pt.Y - ro, ro * 2f, ro * 2f);
             var circle = new RectangleF(pt.X - CityRadius, pt.Y - CityRadius, CityRadius * 2f, CityRadius * 2f);
-            g.FillEllipse(Brushes.White, circle);
-            g.DrawEllipse(cityOutline, circle);
+            g.FillEllipse(paperBrush, circle);
+            g.DrawEllipse(ringPen, circle);
+            float ri = CityRadius - 5.5f;
+            g.FillEllipse(darkBrush, pt.X - ri, pt.Y - ri, ri * 2f, ri * 2f);
+            g.FillEllipse(goldBrush, pt.X - 2.6f, pt.Y - 2.6f, 5.2f, 5.2f);
         }
 
         foreach (var c in _map.Cities)
         {
             var pt = CityToScreen(c, vp);
             var textSize = g.MeasureString(c.Name, cityFont);
-            float tx = Math.Clamp(pt.X - textSize.Width / 2f, 4f, Math.Max(4f, _mapCanvas.Width - textSize.Width - 4f));
-            float ty = Math.Clamp(pt.Y + CityRadius - 1f, 4f, Math.Max(4f, _mapCanvas.Height - textSize.Height - 4f));
-            g.FillRectangle(labelBg, tx - 2f, ty, textSize.Width + 4f, textSize.Height);
+            float tx = Math.Clamp(pt.X - textSize.Width / 2f, 10f, Math.Max(10f, _mapCanvas.Width - textSize.Width - 10f));
+            float ty = Math.Clamp(pt.Y + CityRadius + 4f, 4f, Math.Max(4f, _mapCanvas.Height - textSize.Height - 8f));
+            var box = Rectangle.Round(new RectangleF(tx - 4f, ty, textSize.Width + 8f, textSize.Height));
+            using var lp = PlayerCardPath(box, 5);
+            g.FillPath(labelBg, lp);
+            g.DrawPath(labelPen, lp);
             g.DrawString(c.Name, cityFont, cityTextBrush, tx, ty);
         }
         var activeTicket = _ticketStack.Current;
@@ -1337,54 +1367,169 @@ public sealed partial class GameForm : Form
                     DrawCityGlow(g, CityToScreen(glowCity, vp));
         DrawLegend(g);
     }
-    // Nền bản đồ: khung viền bo góc + biển + vùng đất bo quanh các thành phố
+    // Nền bản đồ được vẽ 1 lần vào bitmap rồi dùng lại, chỉ vẽ lại khi đổi kích thước cửa sổ
+    Bitmap? _backdropCache;
+    Size _backdropCacheSize;
+
     void DrawMapBackdrop(Graphics g)
     {
-        if (_map.Cities.Count < 3) return;
+        var size = _mapCanvas.ClientSize;
+        if (_map.Cities.Count < 3 || size.Width < 300 || size.Height < 260) return;
 
-        var frame = new Rectangle(5, 5, _mapCanvas.Width - 11, _mapCanvas.Height - 11);
-        if (frame.Width < 80 || frame.Height < 80) return;
+        if (_backdropCache == null || _backdropCacheSize != size)
+        {
+            _backdropCache?.Dispose();
+            _backdropCache = BuildBackdrop(size);
+            _backdropCacheSize = size;
+        }
+        g.DrawImageUnscaled(_backdropCache, 0, 0);
+    }
 
+    Bitmap BuildBackdrop(Size size)
+    {
+        var bmp = new Bitmap(size.Width, size.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+        g.Clear(_mapCanvas.BackColor);
+
+        var frame = new Rectangle(5, 5, size.Width - 11, size.Height - 11);
         var vp = GetMapViewport();
         using var framePath = PlayerCardPath(frame, 14);
 
-        // biển
-        using (var sea = new SolidBrush(Color.FromArgb(196, 223, 229)))
+        // 1. biển + sóng
+        using (var sea = new SolidBrush(Color.FromArgb(190, 214, 208)))
             g.FillPath(sea, framePath);
+        g.SetClip(framePath);
+        using (var wave = new Pen(Color.FromArgb(80, 110, 150, 150), 1.3f))
+        {
+            int row = 0;
+            for (int y = frame.Top + 18; y < frame.Bottom - 8; y += 26, row++)
+                for (int x = frame.Left + 10 + (row % 2) * 30; x < frame.Right - 30; x += 60)
+                    g.DrawArc(wave, x, y, 30, 10, 200, 140);
+        }
 
-        // vùng đất = bao lồi của các thành phố, bo tròn bằng nét vẽ dày
+        // 2. đất liền: bao lồi các thành phố, bo tròn, có nước nông + bờ + bóng + vân giấy
         var hull = ConvexHull(_map.Cities.Select(c => CityToScreen(c, vp)).ToList());
         if (hull.Count >= 3)
         {
-            g.SetClip(framePath);
-            const float landR = 28f, coast = 4f;
-            foreach (var (extra, color) in new[]
-            {
-            (coast, Color.FromArgb(150, 122, 84)),   // bờ biển (đậm, vẽ trước)
-            (0f,    Color.FromArgb(245, 237, 212))   // đất liền (kem, vẽ sau)
-        })
+            const float landR = 34f, coast = 4f;
+            var poly = hull.ToArray();
+
+            void Layer(Color color, float extra, float dy)
             {
                 using var br = new SolidBrush(color);
                 using var pen = new Pen(color, (landR + extra) * 2f)
                 {
-                    LineJoin = System.Drawing.Drawing2D.LineJoin.Round,
-                    StartCap = System.Drawing.Drawing2D.LineCap.Round,
-                    EndCap = System.Drawing.Drawing2D.LineCap.Round
+                    LineJoin = LineJoin.Round,
+                    StartCap = LineCap.Round,
+                    EndCap = LineCap.Round
                 };
-                var poly = hull.ToArray();
-                g.FillPolygon(br, poly);
-                g.DrawPolygon(pen, poly);
+                var pts = dy == 0f ? poly : poly.Select(p => new PointF(p.X, p.Y + dy)).ToArray();
+                g.FillPolygon(br, pts);
+                g.DrawPolygon(pen, pts);
             }
-            g.ResetClip();
+
+            Layer(Color.FromArgb(205, 226, 218), coast + 11f, 0f);   // nước nông
+            Layer(Color.FromArgb(60, 70, 90, 80), coast, 4f);        // bóng đổ
+            Layer(Color.FromArgb(150, 122, 84), coast, 0f);          // bờ biển
+            Layer(CreamBg, 0f, 0f);                                  // đất liền
+
+            // vân giấy: chỉ rắc trong vùng đất
+            using var fillPath = new GraphicsPath();
+            fillPath.AddPolygon(poly);
+            using var band = new GraphicsPath();
+            band.AddPolygon(poly);
+            using (var wp = new Pen(Color.Black, landR * 2f) { LineJoin = LineJoin.Round })
+                band.Widen(wp);
+            using var landRegion = new Region(fillPath);
+            landRegion.Union(band);
+            g.SetClip(landRegion, CombineMode.Intersect);
+
+            var rnd = new Random(11);
+            using var fleck = new SolidBrush(Color.FromArgb(26, 120, 85, 45));
+            using var light = new SolidBrush(Color.FromArgb(40, 255, 255, 245));
+            float minX = poly.Min(p => p.X) - landR, maxX = poly.Max(p => p.X) + landR;
+            float minY = poly.Min(p => p.Y) - landR, maxY = poly.Max(p => p.Y) + landR;
+            int n = (int)((maxX - minX) * (maxY - minY) / 380f);
+            for (int i = 0; i < n; i++)
+            {
+                float x = minX + (float)rnd.NextDouble() * (maxX - minX);
+                float y = minY + (float)rnd.NextDouble() * (maxY - minY);
+                float s = 1f + (float)rnd.NextDouble() * 1.6f;
+                g.FillEllipse(i % 3 == 0 ? light : fleck, x, y, s, s);
+            }
+            g.SetClip(framePath);
+        }
+        g.ResetClip();
+
+        // 3. khung đôi nâu + vàng, đinh tán ở 4 góc
+        using (var outer = new Pen(BrownDark, 4f))
+            g.DrawPath(outer, framePath);
+        using (var innerPath = PlayerCardPath(Rectangle.Inflate(frame, -6, -6), 10))
+        using (var gold = new Pen(GoldAccent, 1.8f))
+            g.DrawPath(gold, innerPath);
+        using (var innerPath2 = PlayerCardPath(Rectangle.Inflate(frame, -10, -10), 7))
+        using (var thin = new Pen(Color.FromArgb(160, BrownDark), 1f))
+            g.DrawPath(thin, innerPath2);
+
+        using (var rivetBrush = new SolidBrush(GoldAccent))
+        using (var rivetPen = new Pen(BrownDark, 1.5f))
+            foreach (var (rx, ry) in new[]
+            {
+                (frame.Left + 13, frame.Top + 13), (frame.Right - 13, frame.Top + 13),
+                (frame.Left + 13, frame.Bottom - 13), (frame.Right - 13, frame.Bottom - 13)
+            })
+            {
+                g.FillEllipse(rivetBrush, rx - 4.5f, ry - 4.5f, 9f, 9f);
+                g.DrawEllipse(rivetPen, rx - 4.5f, ry - 4.5f, 9f, 9f);
+            }
+
+        // 4. bảng tên
+        using var bannerFont = new Font("Cambria", 12.5f, FontStyle.Bold);
+        const string title = "VIỆT NAM  ·  ĐƯỜNG SẮT";
+        var ts = g.MeasureString(title, bannerFont);
+        var banner = new Rectangle((int)(size.Width / 2f - ts.Width / 2f - 22f), frame.Top + 11, (int)ts.Width + 44, 30);
+        using (var bp = PlayerCardPath(banner, 8))
+        using (var bb = new SolidBrush(BrownDark))
+        using (var bg = new Pen(GoldAccent, 2f))
+        {
+            g.FillPath(bb, bp);
+            g.DrawPath(bg, bp);
+        }
+        using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+        using (var tb = new SolidBrush(CreamBg))
+            g.DrawString(title, bannerFont, tb, banner, sf);
+
+        // 5. la bàn (chỉ vẽ khi cửa sổ đủ rộng)
+        if (size.Width >= 760)
+        {
+            float cx = frame.Right - 58f, cy = frame.Top + 64f, R = 30f;
+            using (var ring = new Pen(BrownDark, 1.6f))
+                g.DrawEllipse(ring, cx - R - 7f, cy - R - 7f, (R + 7f) * 2f, (R + 7f) * 2f);
+            for (int a = 0; a < 4; a++)
+            {
+                double th = (a * 90 - 90) * Math.PI / 180.0;
+                double l = th - Math.PI / 2, r = th + Math.PI / 2;
+                var pts = new[]
+                {
+                    new PointF(cx + (float)Math.Cos(th) * R, cy + (float)Math.Sin(th) * R),
+                    new PointF(cx + (float)Math.Cos(r) * 6f, cy + (float)Math.Sin(r) * 6f),
+                    new PointF(cx, cy),
+                    new PointF(cx + (float)Math.Cos(l) * 6f, cy + (float)Math.Sin(l) * 6f)
+                };
+                using var fb = new SolidBrush(a % 2 == 0 ? BrownDark : GoldAccent);
+                using var op = new Pen(InkBrown, 1f);
+                g.FillPolygon(fb, pts);
+                g.DrawPolygon(op, pts);
+            }
+            using var nf = new Font("Cambria", 9f, FontStyle.Bold);
+            using var nb = new SolidBrush(BrownDark);
+            using var nsf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+            g.DrawString("B", nf, nb, cx, cy - R - 17f, nsf);
         }
 
-        // khung viền: nét nâu đậm + nét vàng mảnh bên trong
-        using (var outer = new Pen(Color.FromArgb(92, 64, 38), 3f))
-            g.DrawPath(outer, framePath);
-        var inner = Rectangle.Inflate(frame, -5, -5);
-        using (var innerPath = PlayerCardPath(inner, 10))
-        using (var gold = new Pen(Color.FromArgb(150, 201, 162, 60), 1.2f))
-            g.DrawPath(gold, innerPath);
+        return bmp;
     }
 
     // Bao lồi (monotone chain)
@@ -1413,25 +1558,41 @@ public sealed partial class GameForm : Form
         return lower;
     }
 
-    // Chú giải màu tuyến ở góc dưới bản đồ
+    // Chú giải màu tuyến: dải giấy bo góc ở đáy bản đồ
     void DrawLegend(Graphics g)
     {
         string[] keys = ["RED", "BLUE", "GREEN", "YELLOW", "BLACK", "WHITE", "ORANGE", "PINK", "GRAY"];
-        using var font = new Font("Segoe UI", 9f, FontStyle.Bold);
-        using var textBrush = new SolidBrush(Color.FromArgb(24, 18, 14));
-        using var pen = new Pen(Color.FromArgb(120, 40, 32, 26), 1.2f);
+        using var font = new Font("Cambria", 9f, FontStyle.Bold);
+        using var textBrush = new SolidBrush(InkBrown);
+        using var pen = new Pen(BrownDark, 1.4f) { LineJoin = LineJoin.Round };
 
-        float x = 16f;
-        float y = _mapCanvas.Height - 30f;
-        foreach (var k in keys)
+        const float sw = 22f, sh = 14f, pad = 12f, bh = 26f;
+        var names = keys.Select(k => ColorNamesVi.GetValueOrDefault(k, k)).ToArray();
+        var widths = names.Select(n => g.MeasureString(n, font).Width).ToArray();
+
+        float total = pad * 2f;
+        for (int i = 0; i < keys.Length; i++)
+            total += sw + 4f + widths[i] + (i < keys.Length - 1 ? 14f : 0f);
+
+        var strip = new Rectangle(16, (int)(_mapCanvas.Height - bh - 14f), (int)total, (int)bh);
+        using (var sp = PlayerCardPath(strip, 8))
+        using (var bg = new SolidBrush(Color.FromArgb(235, PaperLight)))
+        using (var bp = new Pen(BrownDark, 1.6f))
         {
-            string name = ColorNamesVi.GetValueOrDefault(k, k);
-            using var br = new SolidBrush(Palette.GetValueOrDefault(k, Color.Gray));
-            g.FillRectangle(br, x, y, 22f, 16f);
-            g.DrawRectangle(pen, x, y, 22f, 16f);
-            var sz = g.MeasureString(name, font);
-            g.DrawString(name, font, textBrush, x + 26f, y + (16f - sz.Height) / 2f);
-            x += 26f + sz.Width + 14f;
+            g.FillPath(bg, sp);
+            g.DrawPath(bp, sp);
+        }
+
+        float x = strip.X + pad;
+        float y = strip.Y + (bh - sh) / 2f;
+        for (int i = 0; i < keys.Length; i++)
+        {
+            using var br = new SolidBrush(Palette.GetValueOrDefault(keys[i], Color.Gray));
+            g.FillRectangle(br, x, y, sw, sh);
+            g.DrawRectangle(pen, x, y, sw, sh);
+            var sz = g.MeasureString(names[i], font);
+            g.DrawString(names[i], font, textBrush, x + sw + 4f, y + (sh - sz.Height) / 2f);
+            x += sw + 4f + widths[i] + 14f;
         }
     }
     // Nhấp nháy nhẹ hai thành phố của vé đang xem (chỉ vẽ lại vùng quanh hai chấm)

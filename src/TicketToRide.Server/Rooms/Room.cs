@@ -94,6 +94,8 @@ public sealed class Room
 
     public string Code { get; }
     public string HostId { get; private set; }
+    /// <summary>true = phòng "Tạo phòng" chơi với bạn bè (không phải ghép trận).</summary>
+    public bool IsFriendRoom => !_isMatchReadyCheck;
     public RoomStatus Status { get; private set; } = RoomStatus.Lobby;
     public IReadOnlyList<Member> Members => _members;
     public Member? GetMember(string playerId) => Find(playerId);

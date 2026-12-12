@@ -42,6 +42,9 @@ public partial class LobbyForm : Form
     private Button _btnReady = null!;
     private Button _btnStartGame = null!;
     private Button _btnLeaveRoom = null!;
+    private Button _btnInvite = null!;
+    private Button _btnFriends = null!;
+    private FriendsForm? _friendsForm;
 
     // Thanh trạng thái, timer & nút nối lại
     private Label _lblStatus = null!;
@@ -852,9 +855,15 @@ public partial class LobbyForm : Form
         Theme.StyleButton(_btnJoinRoom, Theme.Navy);
         _btnJoinRoom.Click += async (_, _) => await HandleJoinRoomAsync();
 
-        var spacer1 = new Panel { Dock = DockStyle.Top, Height = 14 };
-        var spacer2 = new Panel { Dock = DockStyle.Top, Height = 14 };
+        var spacer1 = new Panel { Dock = DockStyle.Top, Height = 8 };
+        var spacer2 = new Panel { Dock = DockStyle.Top, Height = 8 };
 
+        _btnFriends = new Button { Text = "DANH SÁCH BẠN BÈ", Dock = DockStyle.Bottom, Height = 38 };
+        Theme.StyleButton(_btnFriends, Theme.Gold, Theme.Ink);
+        _btnFriends.Click += (_, _) => OpenFriends();
+        Shown += async (_, _) => await RefreshFriendBadgeAsync();
+
+        inner.Controls.Add(_btnFriends);
         inner.Controls.Add(_btnJoinRoom);
         inner.Controls.Add(spacer2);
         inner.Controls.Add(_txtRoomCode);
@@ -1010,6 +1019,11 @@ public partial class LobbyForm : Form
         _btnReady.FlatAppearance.BorderSize = 0;
         _btnReady.Click += async (_, _) => await HandleToggleReadyAsync();
 
+        _btnInvite = new Button { Text = "Mời bạn bè", Width = 170, Dock = DockStyle.Left, Visible = false, Margin = new Padding(10, 0, 0, 0) };
+        Theme.StyleButton(_btnInvite, Theme.Gold, Theme.Ink);
+        _btnInvite.Click += (_, _) => OpenFriends();
+
+        actionBar.Controls.Add(_btnInvite);     // thêm TRƯỚC để nằm cạnh nút "Rời phòng"
         actionBar.Controls.Add(_btnLeaveRoom);
         actionBar.Controls.Add(_btnStartGame);
         actionBar.Controls.Add(_btnReady);
@@ -1180,6 +1194,15 @@ public partial class LobbyForm : Form
                     SetStatus(mp?.Message ?? "Bạn bị phạt do không xác nhận sẵn sàng.", true);
                     break;
                 }
+            case MessageTypes.FriendUpdate:
+                _ = RefreshFriendBadgeAsync();
+                break;
+            case MessageTypes.RoomInvite:
+                {
+                    var inv = msg.ReadPayload<RoomInvitePayload>();
+                    if (inv != null) _ = HandleRoomInviteAsync(inv);
+                    break;
+                }
             case MessageTypes.Error:
                 {
                     var err = msg.ReadPayload<ErrorPayload>();
@@ -1203,7 +1226,74 @@ public partial class LobbyForm : Form
                 }
         }
     }
+    // =========================================================================
+    // BẠN BÈ
+    // =========================================================================
 
+    private void OpenFriends()
+    {
+        if (_client == null)
+        {
+            SetStatus("Chưa kết nối tới máy chủ.", true);
+            return;
+        }
+        if (_friendsForm != null && !_friendsForm.IsDisposed)
+        {
+            _friendsForm.Activate();
+            return;
+        }
+
+        _friendsForm = new FriendsForm(_client, () => _roomPanel.Visible && _btnInvite.Visible);
+        _friendsForm.FormClosed += (_, _) =>
+        {
+            _friendsForm = null;
+            _ = RefreshFriendBadgeAsync();
+        };
+        _friendsForm.Show(this);
+    }
+
+    private async Task RefreshFriendBadgeAsync()
+    {
+        if (_client == null || IsDisposed) return;
+        try
+        {
+            var f = await _client.GetFriendsAsync();
+            if (IsDisposed) return;
+            int n = f.Incoming.Count;
+            _btnFriends.Text = n > 0 ? $"DANH SÁCH BẠN BÈ ({n})" : "DANH SÁCH BẠN BÈ";
+        }
+        catch
+        {
+            // tài khoản khách hoặc mất kết nối: bỏ qua
+        }
+    }
+
+    private async Task HandleRoomInviteAsync(RoomInvitePayload inv)
+    {
+        if (_client == null || !string.IsNullOrEmpty(_currentRoomCode) || _isSearchingMatch) return;
+
+        IWin32Window owner = _friendsForm != null && !_friendsForm.IsDisposed ? _friendsForm : this;
+        var ask = MessageBox.Show(owner,
+            $"{inv.FromName} mời bạn vào phòng {inv.RoomCode}.\nBạn có muốn tham gia không?",
+            "Lời mời vào phòng", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (ask != DialogResult.Yes) return;
+        if (!string.IsNullOrEmpty(_currentRoomCode)) return;   // trong lúc chờ trả lời đã vào phòng khác
+
+        try
+        {
+            await _client.JoinRoomAsync(inv.RoomCode);
+            _friendsForm?.Close();
+            _isReadyCheckRoom = false;
+            _readyCheckRemaining = 0;
+            _isReady = false;
+            ShowRoomView(inv.RoomCode);
+            SetStatus($"Đã vào phòng {inv.RoomCode} của {inv.FromName}.", false);
+        }
+        catch (Exception ex)
+        {
+            SetStatus(ex.Message, true);
+        }
+    }
     private void OnServerDisconnected(string reason)
     {
         if (_voluntaryLogout || _kickedByOtherDevice) return;
@@ -1502,6 +1592,7 @@ public partial class LobbyForm : Form
 
         _btnStartGame.Visible = amHost;
         _btnReady.Visible = !amHost;
+        _btnInvite.Visible = amHost && room.Players.Count < Protocol.MaxPlayers;
         _btnReady.Text = _isReady ? "Hủy sẵn sàng" : "Sẵn sàng";
         _btnReady.BackColor = _isReady ? Color.DarkGoldenrod : _forestGreen;
 
@@ -1530,6 +1621,7 @@ public partial class LobbyForm : Form
 
         ApplyLeaveButtonVisibility();
         _btnStartGame.Visible = false;
+        _btnInvite.Visible = false;
         _btnReady.Visible = true;
         _btnReady.Text = _isReady ? "Đã xác nhận" : "Xác nhận sẵn sàng";
         _btnReady.BackColor = _isReady ? Color.DarkGoldenrod : _forestGreen;

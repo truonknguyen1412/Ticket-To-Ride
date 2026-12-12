@@ -43,6 +43,8 @@ public partial class AuthForm : Form
         HookEnterNavigation();
         Theme.FixTextRendering(this);
         SwitchMode(AuthMode.Login);
+        _txtEmail.Text = RememberedLogin.LoadEmail();
+        if (_txtEmail.Text.Length > 0) ActiveControl = _txtPassword;   // đã có email thì nhảy thẳng xuống ô mật khẩu
     }
 
     private void SetupCustomUi()
@@ -486,7 +488,9 @@ public partial class AuthForm : Form
                     ShowError("Mật khẩu xác nhận không khớp.");
                     return;
                 }
-
+                await _gameClient.ConnectAnonymousAsync(FirebaseConfig.ServerHost, FirebaseConfig.ServerPort);
+                try { await _gameClient.CheckUsernameAsync(username); }
+                finally { await _gameClient.DisconnectAsync(); }
                 var signUpRes = await _firebaseAuth.SignUpAsync(username, email, password);
                 if (!signUpRes.Success || string.IsNullOrEmpty(signUpRes.IdToken))
                 {
@@ -537,6 +541,7 @@ public partial class AuthForm : Form
             SessionManager.Email = email;
             SessionManager.FirebaseIdToken = idToken;
             SessionManager.ResumeToken = welcome.ResumeToken;
+            RememberedLogin.SaveEmail(email);
 
             Hide();
             using var lobbyForm = new LobbyForm(welcome.ActiveRoomCode, welcome.ActiveRoomStatus);

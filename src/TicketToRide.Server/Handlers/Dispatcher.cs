@@ -11,16 +11,18 @@ public sealed class Dispatcher
     readonly SessionManager _sessions;
     readonly RoomManager _rooms;
     readonly AuthService _auth;
+    readonly FriendService _friends;
     readonly MatchmakingService _matchmaking;
     readonly ServerOptions _options;
     readonly ServerLogger _log;
     readonly string? _serverMapVersion;
 
-    public Dispatcher(SessionManager sessions, RoomManager rooms, AuthService auth, MatchmakingService matchmaking, ServerOptions options, ServerLogger log)
+    public Dispatcher(SessionManager sessions, RoomManager rooms, AuthService auth, FriendService friends, MatchmakingService matchmaking, ServerOptions options, ServerLogger log)
     {
         _sessions = sessions;
         _rooms = rooms;
         _auth = auth;
+        _friends = friends;
         _matchmaking = matchmaking;
         _options = options;
         _log = log;
@@ -59,6 +61,7 @@ public sealed class Dispatcher
                 case MessageTypes.AuthRegister: await _auth.OnRegisterAsync(conn, msg); break;
                 case MessageTypes.AuthLogin: await _auth.OnLoginAsync(conn, msg); break;
                 case MessageTypes.AuthForgot: await _auth.OnForgotAsync(conn, msg); break;
+                case MessageTypes.CheckUsername: await _auth.OnCheckUsernameAsync(conn, msg); break;
                 case MessageTypes.Hello: OnHello(conn, msg); break;
                 case MessageTypes.Ping: conn.Enqueue(Message.Create(MessageTypes.Pong, null, msg.ReqId).ToJson()); break;
                 case MessageTypes.Bye: conn.Close(); break;
@@ -78,6 +81,14 @@ public sealed class Dispatcher
             case MessageTypes.AuthForgot: Reply(conn, msg.ReqId, ErrorCodes.AlreadyLoggedIn, "Đang đăng nhập, hãy đăng xuất trước"); break;
             case MessageTypes.AuthLogout: _auth.OnLogout(conn, session, msg); break;
             case MessageTypes.GetProfile: await _auth.OnGetProfileAsync(conn, session, msg); break;
+            case MessageTypes.FriendList:
+            case MessageTypes.FriendAdd:
+            case MessageTypes.FriendRespond:
+            case MessageTypes.FriendRemove:
+            case MessageTypes.FriendHistory:
+            case MessageTypes.FriendInvite:
+                await _friends.HandleAsync(conn, session, msg);
+                break;
             case MessageTypes.Ping:
                 _sessions.Renew(session);
                 conn.Enqueue(Message.Create(MessageTypes.Pong, null, msg.ReqId).ToJson());

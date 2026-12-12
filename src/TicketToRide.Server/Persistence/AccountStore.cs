@@ -154,7 +154,17 @@ ORDER BY COALESCE(m.EndedAtUtc, SYSUTCDATETIME()) DESC, mr.MatchId DESC";
 
         return list;
     }
-
+    /// <summary>true nếu đã có người dùng tên này (so sánh theo collation của DB, thường không phân biệt hoa thường).</summary>
+    public async Task<bool> UsernameExistsAsync(string username, CancellationToken ct = default)
+    {
+        EnsureReady();
+        await using var cn = new SqlConnection(_connectionString);
+        await cn.OpenAsync(ct);
+        using var cmd = cn.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM dbo.Accounts WHERE Username = @name";
+        cmd.Parameters.Add("@name", SqlDbType.NVarChar, 50).Value = username;
+        return await cmd.ExecuteScalarAsync(ct) != null;
+    }
     /// <summary>Đăng ký: thêm hồ sơ mới vào dbo.Accounts. Created = false nếu Uid đã tồn tại.</summary>
     public async Task<(bool Created, AccountRecord Record)> TryCreateAsync(
         string uid, string email, string username, CancellationToken ct = default)
@@ -292,7 +302,133 @@ WHERE Uid = @uid";
         var maxBase = Math.Max(1, 50 - suffix.Length);
         return (baseName.Length > maxBase ? baseName[..maxBase] : baseName) + suffix;
     }
+    // ------------------------------------------------------------ dbo.Friendships
 
+    public async Task<AccountRecord?> FindByUsernameAsync(string username, CancellationToken ct = default)
+    {
+        EnsureReady();
+        await using var cn = new SqlConnection(_connectionString);
+        await cn.OpenAsync(ct);
+        using var cmd = cn.CreateCommand();
+        cmd.CommandText = @"
+SELECT AccountId, Username, PasswordHash, Reputation, RankPoints, CreatedAtUtc, Uid, Email, LastLoginVN, LoginCount, CreatedVN
+FROM dbo.Accounts
+WHERE Username = @name";
+        cmd.Parameters.Add("@name", SqlDbType.NVarChar, 50).Value = username;
+        using var rd = await cmd.ExecuteReaderAsync(ct);
+        return await rd.ReadAsync(ct) ? ReadAccount(rd) : null;
+    }
+
+    /// <summary>Trả về: SENT, ACCEPTED (đối phương đã mời mình trước nên thành bạn luôn), ALREADY_FRIENDS, ALREADY_PENDING.</summary>
+    public async Task<string> SendFriendRequestAsync(Guid me, Guid other, CancellationToken ct = default)
+    {
+        EnsureReady();
+        await using var cn = new SqlConnection(_connectionString);
+        await cn.OpenAsync(ct);
+
+        string? status = null;
+        var iAmRequester = false;
+        using (var cmd = cn.CreateCommand())
+        {
+            cmd.CommandText = @"
+SELECT RequesterId, Status FROM dbo.Friendships
+WHERE (RequesterId = @a AND AddresseeId = @b) OR (RequesterId = @b AND AddresseeId = @a)";
+            cmd.Parameters.Add("@a", SqlDbType.UniqueIdentifier).Value = me;
+            cmd.Parameters.Add("@b", SqlDbType.UniqueIdentifier).Value = other;
+            using var rd = await cmd.ExecuteReaderAsync(ct);
+            if (await rd.ReadAsync(ct)) { iAmRequester = rd.GetGuid(0) == me; status = rd.GetString(1); }
+        }
+
+        if (status == "Accepted") return "ALREADY_FRIENDS";
+        if (status == "Pending")
+        {
+            if (iAmRequester) return "ALREADY_PENDING";
+            return await AcceptFriendAsync(me, other, ct) ? "ACCEPTED" : "ALREADY_PENDING";
+        }
+
+        try
+        {
+            using var ins = cn.CreateCommand();
+            ins.CommandText = @"
+INSERT INTO dbo.Friendships (RequesterId, AddresseeId)
+SELECT @me, @other
+WHERE NOT EXISTS (SELECT 1 FROM dbo.Friendships WHERE RequesterId = @other AND AddresseeId = @me)";
+            ins.Parameters.Add("@me", SqlDbType.UniqueIdentifier).Value = me;
+            ins.Parameters.Add("@other", SqlDbType.UniqueIdentifier).Value = other;
+            return await ins.ExecuteNonQueryAsync(ct) > 0 ? "SENT" : "ALREADY_PENDING";
+        }
+        catch (SqlException ex) when (ex.Number == DuplicateKey || ex.Number == DuplicateIndex)
+        {
+            return "ALREADY_PENDING";
+        }
+    }
+
+    /// <summary>Mình (người nhận) chấp nhận lời mời của requester. false nếu không còn lời mời.</summary>
+    public async Task<bool> AcceptFriendAsync(Guid me, Guid requester, CancellationToken ct = default)
+    {
+        EnsureReady();
+        await using var cn = new SqlConnection(_connectionString);
+        await cn.OpenAsync(ct);
+        using var cmd = cn.CreateCommand();
+        cmd.CommandText = @"
+UPDATE dbo.Friendships SET Status = N'Accepted', RespondedAtUtc = SYSUTCDATETIME()
+WHERE RequesterId = @req AND AddresseeId = @me AND Status = N'Pending'";
+        cmd.Parameters.Add("@req", SqlDbType.UniqueIdentifier).Value = requester;
+        cmd.Parameters.Add("@me", SqlDbType.UniqueIdentifier).Value = me;
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    /// <summary>Xóa bạn / từ chối lời mời / hủy lời mời đã gửi (xóa theo cả hai chiều).</summary>
+    public async Task<bool> RemoveFriendshipAsync(Guid me, Guid other, CancellationToken ct = default)
+    {
+        EnsureReady();
+        await using var cn = new SqlConnection(_connectionString);
+        await cn.OpenAsync(ct);
+        using var cmd = cn.CreateCommand();
+        cmd.CommandText = @"
+DELETE FROM dbo.Friendships
+WHERE (RequesterId = @a AND AddresseeId = @b) OR (RequesterId = @b AND AddresseeId = @a)";
+        cmd.Parameters.Add("@a", SqlDbType.UniqueIdentifier).Value = me;
+        cmd.Parameters.Add("@b", SqlDbType.UniqueIdentifier).Value = other;
+        return await cmd.ExecuteNonQueryAsync(ct) > 0;
+    }
+
+    public async Task<bool> AreFriendsAsync(Guid a, Guid b, CancellationToken ct = default)
+    {
+        EnsureReady();
+        await using var cn = new SqlConnection(_connectionString);
+        await cn.OpenAsync(ct);
+        using var cmd = cn.CreateCommand();
+        cmd.CommandText = @"
+SELECT 1 FROM dbo.Friendships
+WHERE Status = N'Accepted'
+  AND ((RequesterId = @a AND AddresseeId = @b) OR (RequesterId = @b AND AddresseeId = @a))";
+        cmd.Parameters.Add("@a", SqlDbType.UniqueIdentifier).Value = a;
+        cmd.Parameters.Add("@b", SqlDbType.UniqueIdentifier).Value = b;
+        return await cmd.ExecuteScalarAsync(ct) != null;
+    }
+
+    /// <summary>Tất cả quan hệ (bạn bè + lời mời đến/đi) của một tài khoản, kèm tên và điểm rank của người kia.</summary>
+    public async Task<List<FriendRow>> ListFriendshipsAsync(Guid me, CancellationToken ct = default)
+    {
+        EnsureReady();
+        await using var cn = new SqlConnection(_connectionString);
+        await cn.OpenAsync(ct);
+        using var cmd = cn.CreateCommand();
+        cmd.CommandText = @"
+SELECT a.AccountId, a.Username, a.RankPoints, f.Status,
+       CASE WHEN f.AddresseeId = @me THEN 1 ELSE 0 END AS Incoming
+FROM dbo.Friendships f
+JOIN dbo.Accounts a ON a.AccountId = CASE WHEN f.RequesterId = @me THEN f.AddresseeId ELSE f.RequesterId END
+WHERE f.RequesterId = @me OR f.AddresseeId = @me";
+        cmd.Parameters.Add("@me", SqlDbType.UniqueIdentifier).Value = me;
+
+        var list = new List<FriendRow>();
+        using var rd = await cmd.ExecuteReaderAsync(ct);
+        while (await rd.ReadAsync(ct))
+            list.Add(new FriendRow(rd.GetGuid(0), rd.GetString(1), rd.GetInt32(2), rd.GetString(3) == "Accepted", rd.GetInt32(4) == 1));
+        return list;
+    }
     // ------------------------------------------------------------ dbo.Rooms & dbo.RoomPlayers
 
     public async Task<Guid> CreateRoomAsync(Guid hostAccountId, string roomName, byte maxPlayers = 4, CancellationToken ct = default)

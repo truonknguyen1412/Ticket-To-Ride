@@ -50,7 +50,19 @@ public sealed class AuthService
             Fail(conn, msg, TagReg, ErrorCodes.BadPayload, $"Tên hiển thị dài 1–{Protocol.MaxPlayerNameLength} ký tự");
             return;
         }
-
+        try
+        {
+            if (await _accounts.UsernameExistsAsync(username))
+            {
+                Fail(conn, msg, TagReg, ErrorCodes.NameTaken, $"Tên \"{username}\" đã có người dùng, hãy chọn tên khác", countFailure: false);
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            FailDb(conn, msg, TagReg, ex);
+            return;
+        }
         var user = await VerifyAsync(conn, msg, TagReg, p?.IdToken);
         if (user == null) return;
 
@@ -77,7 +89,31 @@ public sealed class AuthService
         SendWelcome(conn, msg, session, activeRoom);
         _log.Ok(TagReg, $"Đăng ký thành công: \"{account.Username}\" <{account.Email}>, tự đăng nhập, token {ServerLogger.Mask(session.ResumeToken)}");
     }
+    // ------------------------------------------------------------ kiểm tra trùng tên (trước khi tạo Firebase)
 
+    public async Task OnCheckUsernameAsync(Connection conn, Message msg)
+    {
+        var name = msg.ReadPayload<CheckUsernamePayload>()?.Username?.Trim();
+        if (string.IsNullOrEmpty(name) || name.Length > Protocol.MaxPlayerNameLength)
+        {
+            Fail(conn, msg, TagReg, ErrorCodes.BadPayload, $"Tên hiển thị dài 1–{Protocol.MaxPlayerNameLength} ký tự", countFailure: false);
+            return;
+        }
+        try
+        {
+            if (await _accounts.UsernameExistsAsync(name))
+            {
+                Fail(conn, msg, TagReg, ErrorCodes.NameTaken, $"Tên \"{name}\" đã có người dùng, hãy chọn tên khác", countFailure: false);
+                return;
+            }
+        }
+        catch (Exception ex)
+        {
+            FailDb(conn, msg, TagReg, ex);
+            return;
+        }
+        conn.Enqueue(Message.Create(MessageTypes.Ack, new AuthAckPayload("Tên hợp lệ"), msg.ReqId).ToJson());
+    }
     // ------------------------------------------------------------ đăng nhập
 
     public async Task OnLoginAsync(Connection conn, Message msg)
