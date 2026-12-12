@@ -75,6 +75,38 @@ public sealed class GameClient : IDisposable
         var r = await RequestAsync(MessageTypes.AuthForgot, new AuthForgotPayload(email), 20_000);
         return r.ReadPayload<AuthAckPayload>()?.Message ?? "Đã gửi email đặt lại mật khẩu.";
     }
+    /// <summary>Ném ServerErrorException (NAME_TAKEN) nếu tên đã có người dùng.</summary>
+    public Task CheckUsernameAsync(string username) =>
+        RequestAsync(MessageTypes.CheckUsername, new CheckUsernamePayload(username), 15_000);
+    // ---------------- bạn bè
+    public async Task<FriendListPayload> GetFriendsAsync()
+    {
+        var r = await RequestAsync(MessageTypes.FriendList);
+        return r.ReadPayload<FriendListPayload>()
+            ?? new FriendListPayload(new List<FriendEntryPayload>(), new List<FriendRequestEntryPayload>(), new List<FriendRequestEntryPayload>());
+    }
+
+    public async Task<string> AddFriendAsync(string username)
+    {
+        var r = await RequestAsync(MessageTypes.FriendAdd, new FriendAddPayload(username));
+        return r.ReadPayload<AuthAckPayload>()?.Message ?? "Đã gửi lời mời kết bạn.";
+    }
+
+    public Task RespondFriendAsync(string accountId, bool accept) =>
+        RequestAsync(MessageTypes.FriendRespond, new FriendRespondPayload(accountId, accept));
+
+    public Task RemoveFriendAsync(string accountId) =>
+        RequestAsync(MessageTypes.FriendRemove, new FriendTargetPayload(accountId));
+
+    public async Task<FriendHistoryPayload> GetFriendHistoryAsync(string accountId)
+    {
+        var r = await RequestAsync(MessageTypes.FriendHistory, new FriendTargetPayload(accountId));
+        return r.ReadPayload<FriendHistoryPayload>()
+            ?? throw new ServerErrorException("BAD_PAYLOAD", "Server trả dữ liệu lịch sử không hợp lệ.");
+    }
+
+    public Task InviteFriendAsync(string accountId) =>
+        RequestAsync(MessageTypes.FriendInvite, new FriendTargetPayload(accountId));
 
     public async Task ResumeAsync(string host, int port, string resumeToken)
     {

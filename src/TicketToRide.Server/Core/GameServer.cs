@@ -32,7 +32,8 @@ public sealed class GameServer
 
         IIdentityProvider? idp = options.FirebaseApiKey != null ? new FirebaseIdentityProvider(options.FirebaseApiKey) : null;
         var auth = new AuthService(_sessions, _rooms, _accounts, idp, log, _matchmaking);
-        _dispatcher = new Dispatcher(_sessions, _rooms, auth, _matchmaking, options, log);
+        var friends = new FriendService(_sessions, _rooms, _accounts, log);
+        _dispatcher = new Dispatcher(_sessions, _rooms, auth, friends, _matchmaking, options, log);
     }
 
     public void Start()

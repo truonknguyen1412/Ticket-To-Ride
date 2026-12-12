@@ -14,6 +14,7 @@ public record AuthLoginPayload(string? IdToken);
 public record AuthRegisterPayload(string? IdToken, string? Username);
 public record AuthForgotPayload(string? Email);
 public record AuthAckPayload(string Message);
+public record CheckUsernamePayload(string? Username);
 
 public record JoinRoomPayload(string? RoomCode);
 public record SetReadyPayload(bool Ready);
@@ -48,3 +49,14 @@ public record KeepTicketsPayload(List<string> TicketCodes);
 public record SyncRequestPayload(long StateVersion);
 public record ChatPayload(string? Text);
 public record ChatMessagePayload(string PlayerId, string Name, string Text, DateTime SentAtUtc);
+public record FriendAddPayload(string? Username);
+public record FriendTargetPayload(string? AccountId);
+public record FriendRespondPayload(string? AccountId, bool Accept);
+public record FriendEntryPayload(string AccountId, string Username, int RankPoints, string Status);
+public record FriendRequestEntryPayload(string AccountId, string Username, int RankPoints);
+public record FriendListPayload(
+    List<FriendEntryPayload> Friends,
+    List<FriendRequestEntryPayload> Incoming,
+    List<FriendRequestEntryPayload> Outgoing);
+public record FriendHistoryPayload(string Username, int RankPoints, List<MatchHistoryItemPayload> History);
+public record RoomInvitePayload(string FromName, string RoomCode);

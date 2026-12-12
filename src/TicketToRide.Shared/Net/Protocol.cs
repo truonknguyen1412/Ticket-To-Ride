@@ -61,9 +61,19 @@ public static class MessageTypes
     public const string AuthLogin = "AUTH_LOGIN";
     public const string AuthForgot = "AUTH_FORGOT";
     public const string AuthLogout = "AUTH_LOGOUT";
+    public const string CheckUsername = "CHECK_USERNAME";
 
     public const string GetProfile = "GET_PROFILE";
     public const string ProfileStats = "PROFILE_STATS";
+
+    public const string FriendList = "FRIEND_LIST";
+    public const string FriendAdd = "FRIEND_ADD";
+    public const string FriendRespond = "FRIEND_RESPOND";
+    public const string FriendRemove = "FRIEND_REMOVE";
+    public const string FriendHistory = "FRIEND_HISTORY";
+    public const string FriendInvite = "FRIEND_INVITE";
+    public const string FriendUpdate = "FRIEND_UPDATE";   // server đẩy: có thay đổi bạn bè, hãy tải lại
+    public const string RoomInvite = "ROOM_INVITE";       // server đẩy: lời mời vào phòng
 }
 
 public static class ErrorCodes
@@ -105,6 +115,18 @@ public static class ErrorCodes
     public const string SessionReplaced = "SESSION_REPLACED";
     public const string AuthUnavailable = "AUTH_UNAVAILABLE";
     public const string DbUnavailable = "DB_UNAVAILABLE";
+    public const string UserNotFound = "USER_NOT_FOUND";
+    public const string NotFriends = "NOT_FRIENDS";
+    public const string AlreadyFriends = "ALREADY_FRIENDS";
+    public const string FriendPending = "FRIEND_PENDING";
+    public const string InviteRejected = "INVITE_REJECTED";
+}
+public static class FriendStatus
+{
+    public const string Offline = "OFFLINE";
+    public const string Online = "ONLINE";
+    public const string InRoom = "IN_ROOM";
+    public const string InGame = "IN_GAME";
 }
 
 public static class WireStatus
