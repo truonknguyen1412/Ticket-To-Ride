@@ -5,7 +5,7 @@ namespace TicketToRide.Shared.Models;
 
 public class MapData
 {
-    public string MapVersion { get; set; } = "1.0";
+    public string MapVersion { get; set; } = "2.0";
     public List<City> Cities { get; set; } = new();
     public List<Route> Routes { get; set; } = new();
     public List<DestinationTicket> DestinationTickets { get; set; } = new();

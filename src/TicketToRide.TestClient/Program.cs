@@ -8,14 +8,20 @@ using TicketToRide.Shared.GameLogic;
 using TicketToRide.Shared.Enums;
 
 // Cách dùng:
-//   auth  <host> <port> <firebaseApiKey> <email> <password> [username]
-//         Kiểm thử 4 luồng xác thực với server thật (server chạy bình thường, có FIREBASE_API_KEY).
-//         Có [username] thì nếu email chưa có tài khoản Firebase sẽ tự đăng ký mới.
-//   rooms [host] [port]
-//         Kịch bản phòng chơi cũ (server phải chạy với cờ --dev vì dùng HELLO không xác thực).
+//   logic     [đường_dẫn_map.json]
+//             Kiểm thử logic trò chơi cục bộ (khởi tạo, rút thẻ, chiếm tuyến, vé, tính điểm, bot chơi hết ván).
+//   auth      <host> <port> <firebaseApiKey> <email> <password> [username]
+//             Kiểm thử 6 luồng xác thực với server thật (server chạy bình thường, có FIREBASE_API_KEY).
+//             Có [username] thì nếu email chưa có tài khoản Firebase sẽ tự đăng ký mới.
+//   rooms     [host] [port]
+//             Kịch bản phòng chơi cũ (server phải chạy với cờ --dev vì dùng HELLO không xác thực).
+//   multiroom [host] [port]
+//             Kiểm thử 2 phòng / 4 client chạy song song (server phải chạy với cờ --dev).
+//   map       [đường_dẫn_map.json]
+//             Kiểm tra tính hợp lệ của dữ liệu bản đồ.
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
-var http = new HttpClient();
+using var http = new HttpClient();
 var failed = 0;
 
 if (args.Length == 0 || args[0] is "-h" or "--help") { Usage(); return; }
@@ -27,37 +33,74 @@ switch (args[0])
     case "rooms": await RoomsScenario(args); break;
     case "multiroom": await MultiRoomScenario(args); break;
     case "map": MapScenario(args); break;
-    default: Usage(); break;
+    default: Usage(); return;
 }
+
+Environment.ExitCode = failed == 0 ? 0 : 1;
 return;
+
+// ======================================================================= tiện ích chung
+
+static bool TryParsePort(string raw, out int port) =>
+    int.TryParse(raw, out port) && port is > 0 and <= 65535;
+
+static async Task<bool> WaitUntilAsync(Func<bool> condition, int timeoutMs = 5000, int pollMs = 50)
+{
+    var deadline = Environment.TickCount64 + timeoutMs;
+    while (Environment.TickCount64 < deadline)
+    {
+        if (condition()) return true;
+        await Task.Delay(pollMs);
+    }
+    return condition();
+}
+
+static async Task SafeCleanupAsync(bool leaveRoom, params GameClient[] clients)
+{
+    if (leaveRoom)
+    {
+        await Task.WhenAll(clients.Select(async c =>
+        {
+            try { await c.LeaveRoomAsync(); } catch { }
+        }));
+    }
+
+    await Task.WhenAll(clients.Select(async c =>
+    {
+        try { await c.DisconnectAsync(); }
+        catch { }
+        finally { c.Dispose(); }
+    }));
+}
 
 // ======================================================================= xác thực
 
 async Task AuthScenario(string[] a)
 {
-    if (a.Length < 6) { Usage(); return; }
+    if (a.Length < 6 || !TryParsePort(a[2], out var port)) { Usage(); return; }
     var host = a[1];
-    var port = int.Parse(a[2]);
     var apiKey = a[3];
     var email = a[4];
     var password = a[5];
     var username = a.Length > 6 ? a[6] : null;
 
     Section("1. QUÊN MẬT KHẨU (AUTH_FORGOT, không cần đăng nhập)");
-    var f = new GameClient();
-    await f.ConnectAnonymousAsync(host, port);
-    await Expect("email sai định dạng", ErrorCodes.EmailInvalid, () => f.ForgotPasswordAsync("khong-phai-email"));
-    try { Console.WriteLine($"  [DUNG] server báo: {await f.ForgotPasswordAsync(email)}"); }
-    catch (ServerErrorException e) { Console.WriteLine($"  [SAI]  {e.Code}: {e.Message}"); failed++; }
-    await Expect("xin lại ngay trong 60 giây", ErrorCodes.Cooldown, () => f.ForgotPasswordAsync(email));
-    f.Dispose();
+    using (var f = new GameClient())
+    {
+        await f.ConnectAnonymousAsync(host, port);
+        await Expect("email sai định dạng", ErrorCodes.EmailInvalid, () => f.ForgotPasswordAsync("khong-phai-email"));
+        try { Console.WriteLine($"  [DUNG] server báo: {await f.ForgotPasswordAsync(email)}"); }
+        catch (ServerErrorException e) { Console.WriteLine($"  [SAI]  {e.Code}: {e.Message}"); failed++; }
+        await Expect("xin lại ngay trong 60 giây", ErrorCodes.Cooldown, () => f.ForgotPasswordAsync(email));
+    }
 
     Section("2. CHẶN KHI CHƯA ĐĂNG NHẬP / TOKEN GIẢ");
-    var x = new GameClient();
-    await x.ConnectAnonymousAsync(host, port);
-    await Expect("tạo phòng khi chưa đăng nhập", ErrorCodes.AuthRequired, () => x.CreateRoomAsync());
-    await Expect("đăng nhập bằng idToken giả", ErrorCodes.TokenInvalid, () => x.LoginAsync("abc.def.ghi"));
-    x.Dispose();
+    using (var x = new GameClient())
+    {
+        await x.ConnectAnonymousAsync(host, port);
+        await Expect("tạo phòng khi chưa đăng nhập", ErrorCodes.AuthRequired, () => x.CreateRoomAsync());
+        await Expect("đăng nhập bằng idToken giả", ErrorCodes.TokenInvalid, () => x.LoginAsync("abc.def.ghi"));
+    }
 
     Section("3. ĐĂNG NHẬP / ĐĂNG KÝ (idToken Firebase -> token phiên của server)");
     var idToken = await FirebaseAsync(apiKey, "signInWithPassword", email, password);
@@ -71,58 +114,73 @@ async Task AuthScenario(string[] a)
     if (idToken == null) { Console.WriteLine("  Không lấy được idToken từ Firebase, dừng."); failed++; return; }
 
     var a1 = new GameClient();
-    a1.MessageReceived += m => Console.WriteLine($"    [máy A nhận] {m.Type} {m.Payload}");
-    await a1.ConnectAnonymousAsync(host, port);
-    var w1 = isNew ? await a1.RegisterAsync(idToken, username!) : await a1.LoginAsync(idToken);
-    Console.WriteLine($"  [DUNG] {(isNew ? "Đăng ký" : "Đăng nhập")} thành công: tên \"{w1.PlayerName}\", playerId {w1.PlayerId[..8]}, token sống {w1.ExpiresInSeconds}s");
-    Console.WriteLine($"  Phòng tạo thử bằng phiên này: {await a1.CreateRoomAsync()}");
-
-    var y = new GameClient();
-    await y.ConnectAnonymousAsync(host, port);
-    await Expect("đăng ký lại tài khoản đã có", ErrorCodes.AccountExists, () => y.RegisterAsync(idToken, "trung-ten"));
-    y.Dispose();
-
-    Section("4. ĐĂNG NHẬP LẦN 2 CÙNG TÀI KHOẢN: XOAY TOKEN, ĐÁ MÁY CŨ");
     var b = new GameClient();
-    await b.ConnectAnonymousAsync(host, port);
-    var w2 = await b.LoginAsync(idToken);
-    Console.WriteLine(w2.ResumeToken != w1.ResumeToken
-        ? "  [DUNG] token mới khác token cũ"
-        : "  [SAI]  token không được xoay");
-    if (w2.ResumeToken == w1.ResumeToken) failed++;
-
-    var r1 = new GameClient();
-    await r1.ConnectAnonymousAsync(host, port);
-    await Expect("nối lại bằng token cũ của máy A", ErrorCodes.ResumeRejected, () => r1.ResumeAsync(host, port, w1.ResumeToken));
-    r1.Dispose();
-    a1.Dispose();
-
-    Section("5. NỐI LẠI BẰNG TOKEN MỚI VÀ ĐĂNG XUẤT");
-    b.Dispose();
-    await Task.Delay(200);
-    var b2 = new GameClient();
-    await b2.ResumeAsync(host, port, w2.ResumeToken);
-    Console.WriteLine($"  [DUNG] nối lại bằng resumeToken thành công: tên \"{b2.PlayerName}\"");
-
-    await b2.LogoutAsync();
-    Console.WriteLine("  [DUNG] đã gửi AUTH_LOGOUT");
-    var b3 = new GameClient();
-    await Expect("nối lại sau khi đăng xuất", ErrorCodes.ResumeRejected, () => b3.ResumeAsync(host, port, w2.ResumeToken));
-    b3.Dispose();
-
-    Section("6. CHẶN DÒ TÀI KHOẢN (5 LẦN SAI -> ĐÓNG KẾT NỐI)");
-    var z = new GameClient();
-    await z.ConnectAnonymousAsync(host, port);
-    var closed = false;
-    for (int i = 1; i <= Protocol.MaxAuthFailures && !closed; i++)
+    try
     {
-        try { await z.LoginAsync("token-gia-" + i); }
-        catch (ServerErrorException e) { Console.WriteLine($"    lần {i}: {e.Code}"); }
-        catch (Exception e) { closed = true; Console.WriteLine($"    lần {i}: kết nối đã bị server đóng ({e.GetType().Name})"); }
+        a1.MessageReceived += m => Console.WriteLine($"    [máy A nhận] {m.Type} {m.Payload}");
+        await a1.ConnectAnonymousAsync(host, port);
+        var w1 = isNew ? await a1.RegisterAsync(idToken, username!) : await a1.LoginAsync(idToken);
+        var shortId = w1.PlayerId.Length >= 8 ? w1.PlayerId[..8] : w1.PlayerId;
+        Console.WriteLine($"  [DUNG] {(isNew ? "Đăng ký" : "Đăng nhập")} thành công: tên \"{w1.PlayerName}\", playerId {shortId}, token sống {w1.ExpiresInSeconds}s");
+        Console.WriteLine($"  Phòng tạo thử bằng phiên này: {await a1.CreateRoomAsync()}");
+
+        using (var y = new GameClient())
+        {
+            await y.ConnectAnonymousAsync(host, port);
+            await Expect("đăng ký lại tài khoản đã có", ErrorCodes.AccountExists, () => y.RegisterAsync(idToken, "trung-ten"));
+        }
+
+        Section("4. ĐĂNG NHẬP LẦN 2 CÙNG TÀI KHOẢN: XOAY TOKEN, ĐÁ MÁY CŨ");
+        await b.ConnectAnonymousAsync(host, port);
+        var w2 = await b.LoginAsync(idToken);
+        Console.WriteLine(w2.ResumeToken != w1.ResumeToken
+            ? "  [DUNG] token mới khác token cũ"
+            : "  [SAI]  token không được xoay");
+        if (w2.ResumeToken == w1.ResumeToken) failed++;
+
+        using (var r1 = new GameClient())
+        {
+            await Expect("nối lại bằng token cũ của máy A", ErrorCodes.ResumeRejected, () => r1.ResumeAsync(host, port, w1.ResumeToken));
+        }
+        a1.Dispose();
+
+        Section("5. NỐI LẠI BẰNG TOKEN MỚI VÀ ĐĂNG XUẤT");
+        b.Dispose();
+        await Task.Delay(200);
+        using (var b2 = new GameClient())
+        {
+            await b2.ResumeAsync(host, port, w2.ResumeToken);
+            Console.WriteLine($"  [DUNG] nối lại bằng resumeToken thành công: tên \"{b2.PlayerName}\"");
+
+            await b2.LogoutAsync();
+            Console.WriteLine("  [DUNG] đã gửi AUTH_LOGOUT");
+        }
+
+        using (var b3 = new GameClient())
+        {
+            await Expect("nối lại sau khi đăng xuất", ErrorCodes.ResumeRejected, () => b3.ResumeAsync(host, port, w2.ResumeToken));
+        }
+
+        Section("6. CHẶN DÒ TÀI KHOẢN (5 LẦN SAI -> ĐÓNG KẾT NỐI)");
+        using (var z = new GameClient())
+        {
+            await z.ConnectAnonymousAsync(host, port);
+            var closed = false;
+            for (int i = 1; i <= Protocol.MaxAuthFailures + 1 && !closed; i++)
+            {
+                try { await z.LoginAsync("token-gia-" + i); }
+                catch (ServerErrorException e) { Console.WriteLine($"    lần {i}: {e.Code}"); }
+                catch (Exception e) { closed = true; Console.WriteLine($"    lần {i}: kết nối đã bị server đóng ({e.GetType().Name})"); }
+            }
+            Console.WriteLine(closed ? "  [DUNG] server đã đóng kết nối" : "  [SAI]  server không đóng kết nối");
+            if (!closed) failed++;
+        }
     }
-    Console.WriteLine(closed ? "  [DUNG] server đã đóng kết nối" : "  [SAI]  server không đóng kết nối");
-    if (!closed) failed++;
-    z.Dispose();
+    finally
+    {
+        a1.Dispose();
+        b.Dispose();
+    }
 
     Console.WriteLine();
     Console.WriteLine(failed == 0 ? "KẾT QUẢ: TẤT CẢ BƯỚC ĐẠT" : $"KẾT QUẢ: {failed} bước SAI, xem log ở cửa sổ server");
@@ -169,41 +227,46 @@ async Task RoomsScenario(string[] a)
 {
     // Kiểm thử dòng 12/13/20: hai client kết nối, tạo phòng, vào phòng, sẵn sàng, bắt đầu.
     var host = a.Length > 1 ? a[1] : "127.0.0.1";
-    var port = a.Length > 2 ? int.Parse(a[2]) : 5000;
+    var port = 5000;
+    if (a.Length > 2 && !TryParsePort(a[2], out port)) { Usage(); return; }
 
     var p1 = new GameClient();
     var p2 = new GameClient();
-    p1.MessageReceived += m => Console.WriteLine($"[Tuan nhận] {m.Type}");
-    p2.MessageReceived += m => Console.WriteLine($"[Phuc nhận] {m.Type}");
-
-    await p1.ConnectAsync(host, port, "Tuan");
-    await p2.ConnectAsync(host, port, "Phuc");
-    Console.WriteLine("Hai client đã kết nối (HELLO/WELCOME ok)");
-
-    var code = await p1.CreateRoomAsync();
-    Console.WriteLine($"Tuan tạo phòng {code}");
-
-    await p2.JoinRoomAsync(code);
-    await p2.SetReadyAsync(true);
-    await p1.StartGameAsync();
-    Console.WriteLine("Phòng đã sang IN_GAME");
-
-    // Các ca lỗi
-    try { await p2.JoinRoomAsync(code); }
-    catch (ServerErrorException e) { Console.WriteLine($"Vào phòng lần 2 bị từ chối đúng: {e.Code}"); }
-
     var p3 = new GameClient();
-    await p3.ConnectAsync(host, port, "Quang");
-    try { await p3.JoinRoomAsync("000000"); }
-    catch (ServerErrorException e) { Console.WriteLine($"Mã phòng sai bị từ chối đúng: {e.Code}"); }
-    try { await p3.JoinRoomAsync(code); }
-    catch (ServerErrorException e) { Console.WriteLine($"Phòng đã vào ván bị từ chối đúng: {e.Code}"); }
+    try
+    {
+        p1.MessageReceived += m => Console.WriteLine($"[Tuan nhận] {m.Type}");
+        p2.MessageReceived += m => Console.WriteLine($"[Phuc nhận] {m.Type}");
 
-    await Task.Delay(500);
-    await p1.DisconnectAsync();
-    await p2.DisconnectAsync();
-    await p3.DisconnectAsync();
-    Console.WriteLine("Xong");
+        await p1.ConnectAsync(host, port, "Tuan");
+        await p2.ConnectAsync(host, port, "Phuc");
+        Console.WriteLine("Hai client đã kết nối (HELLO/WELCOME ok)");
+
+        var code = await p1.CreateRoomAsync();
+        Console.WriteLine($"Tuan tạo phòng {code}");
+
+        await p2.JoinRoomAsync(code);
+        await p2.SetReadyAsync(true);
+        await p1.StartGameAsync();
+        Console.WriteLine("Phòng đã sang IN_GAME");
+
+        // Các ca lỗi
+        try { await p2.JoinRoomAsync(code); Console.WriteLine("  [SAI] Vào phòng lần 2 không bị từ chối"); failed++; }
+        catch (ServerErrorException e) { Console.WriteLine($"Vào phòng lần 2 bị từ chối đúng: {e.Code}"); }
+
+        await p3.ConnectAsync(host, port, "Quang");
+        try { await p3.JoinRoomAsync("000000"); Console.WriteLine("  [SAI] Mã phòng sai không bị từ chối"); failed++; }
+        catch (ServerErrorException e) { Console.WriteLine($"Mã phòng sai bị từ chối đúng: {e.Code}"); }
+        try { await p3.JoinRoomAsync(code); Console.WriteLine("  [SAI] Phòng đã vào ván không bị từ chối"); failed++; }
+        catch (ServerErrorException e) { Console.WriteLine($"Phòng đã vào ván bị từ chối đúng: {e.Code}"); }
+
+        await Task.Delay(500);
+        Console.WriteLine("Xong");
+    }
+    finally
+    {
+        await SafeCleanupAsync(leaveRoom: false, p1, p2, p3);
+    }
 }
 
 // ======================================================================= kiểm thử đa phòng đồng thời (E2E)
@@ -211,7 +274,8 @@ async Task RoomsScenario(string[] a)
 async Task MultiRoomScenario(string[] a)
 {
     var host = a.Length > 1 ? a[1] : "127.0.0.1";
-    var port = a.Length > 2 ? int.Parse(a[2]) : 5000;
+    var port = 5000;
+    if (a.Length > 2 && !TryParsePort(a[2], out port)) { Usage(); return; }
 
     Section("KIỂM THỬ END-TO-END ĐA PHÒNG SONG SONG (2 PHÒNG / 4 CLIENT)");
 
@@ -220,87 +284,157 @@ async Task MultiRoomScenario(string[] a)
     var b1 = new GameClient();
     var b2 = new GameClient();
 
-    int a1RoomEvents = 0, b1RoomEvents = 0;
+    var snapLock = new object();
+    var roomCodesA = new HashSet<string>();
+    var roomCodesB = new HashSet<string>();
     JsonElement? snapA1 = null, snapA2 = null, snapB1 = null, snapB2 = null;
 
-    a1.RoomUpdated += r => { if (r.RoomCode != null) a1RoomEvents++; };
-    b1.RoomUpdated += r => { if (r.RoomCode != null) b1RoomEvents++; };
-    a1.GameSnapshotUpdated += s => snapA1 = s.Clone();
-    a2.GameSnapshotUpdated += s => snapA2 = s.Clone();
-    b1.GameSnapshotUpdated += s => snapB1 = s.Clone();
-    b2.GameSnapshotUpdated += s => snapB2 = s.Clone();
+    a1.RoomUpdated += r => { if (r.RoomCode != null) lock (snapLock) roomCodesA.Add(r.RoomCode); };
+    a2.RoomUpdated += r => { if (r.RoomCode != null) lock (snapLock) roomCodesA.Add(r.RoomCode); };
+    b1.RoomUpdated += r => { if (r.RoomCode != null) lock (snapLock) roomCodesB.Add(r.RoomCode); };
+    b2.RoomUpdated += r => { if (r.RoomCode != null) lock (snapLock) roomCodesB.Add(r.RoomCode); };
 
-    await a1.ConnectAsync(host, port, "PhongA_Chu");
-    await a2.ConnectAsync(host, port, "PhongA_Khach");
-    await b1.ConnectAsync(host, port, "PhongB_Chu");
-    await b2.ConnectAsync(host, port, "PhongB_Khach");
-    Console.WriteLine("  [DUNG] 4 client đã kết nối thành công tới Server.");
+    a1.GameSnapshotUpdated += s => { lock (snapLock) snapA1 = s.Clone(); };
+    a2.GameSnapshotUpdated += s => { lock (snapLock) snapA2 = s.Clone(); };
+    b1.GameSnapshotUpdated += s => { lock (snapLock) snapB1 = s.Clone(); };
+    b2.GameSnapshotUpdated += s => { lock (snapLock) snapB2 = s.Clone(); };
 
-    var codeA = await a1.CreateRoomAsync();
-    var codeB = await b1.CreateRoomAsync();
-    Console.WriteLine($"  [DUNG] Tạo đồng thời 2 phòng độc lập: Phòng A = {codeA}, Phòng B = {codeB}");
-    if (codeA == codeB) { Console.WriteLine("  [SAI]  Hai phòng bị trùng mã!"); failed++; }
+    JsonElement? ReadSnap(Func<JsonElement?> getter) { lock (snapLock) return getter(); }
 
-    await a2.JoinRoomAsync(codeA);
-    await b2.JoinRoomAsync(codeB);
-    await a2.SetReadyAsync(true);
-    await b2.SetReadyAsync(true);
-
-    await Task.WhenAll(a1.StartGameAsync(), b1.StartGameAsync());
-    await Task.Delay(400);
-
-    bool bothStarted = snapA1.HasValue && snapA2.HasValue && snapB1.HasValue && snapB2.HasValue;
-    Console.WriteLine(bothStarted
-        ? "  [DUNG] Cả 2 phòng đều chuyển sang IN_GAME và nhận GameSnapshot riêng biệt."
-        : "  [SAI]  Thiếu GameSnapshot khởi tạo ở một trong hai phòng.");
-    if (!bothStarted) { failed++; return; }
-
-    // Chọn vé ban đầu song song ở cả 2 phòng
-    static List<string> FirstPendingTicket(JsonElement snap)
+    static List<string> FirstPendingTicket(JsonElement snap, string? myPlayerId)
     {
         var list = new List<string>();
-        if (snap.TryGetProperty("myPendingTickets", out var arr) && arr.ValueKind == JsonValueKind.Array && arr.GetArrayLength() > 0)
+        if (snap.TryGetProperty("players", out var players) && players.ValueKind == JsonValueKind.Array)
         {
-            var first = arr[0];
-            if (first.TryGetProperty("ticketCode", out var codeEl) && codeEl.GetString() is string tc)
-                list.Add(tc);
+            foreach (var pl in players.EnumerateArray())
+            {
+                if (pl.TryGetProperty("playerId", out var pid)
+                    && string.Equals(pid.GetString(), myPlayerId, StringComparison.OrdinalIgnoreCase)
+                    && pl.TryGetProperty("pendingTickets", out var arr)
+                    && arr.ValueKind == JsonValueKind.Array
+                    && arr.GetArrayLength() > 0)
+                {
+                    if (arr[0].TryGetProperty("ticketCode", out var codeEl) && codeEl.GetString() is string tc)
+                        list.Add(tc);
+                    break;
+                }
+            }
         }
         return list;
     }
 
-    await Task.WhenAll(
-        a1.KeepTicketsAsync(FirstPendingTicket(snapA1!.Value)),
-        a2.KeepTicketsAsync(FirstPendingTicket(snapA2!.Value)),
-        b1.KeepTicketsAsync(FirstPendingTicket(snapB1!.Value)),
-        b2.KeepTicketsAsync(FirstPendingTicket(snapB2!.Value))
-    );
-    await Task.Delay(300);
+    static string? ReadTurnPlayerId(JsonElement? snap)
+    {
+        if (snap.HasValue && snap.Value.TryGetProperty("currentTurnPlayerId", out var el))
+            return el.GetString();
+        return null;
+    }
 
-    // Thực hiện 1 lượt rút bài ở Phòng A và 1 lượt rút bài ở Phòng B song song
-    var curA = snapA1!.Value.GetProperty("currentTurnPlayerId").GetString();
-    var curB = snapB1!.Value.GetProperty("currentTurnPlayerId").GetString();
-    var actorA = curA == a1.PlayerId ? a1 : a2;
-    var actorB = curB == b1.PlayerId ? b1 : b2;
+    try
+    {
+        await a1.ConnectAsync(host, port, "PhongA_Chu");
+        await a2.ConnectAsync(host, port, "PhongA_Khach");
+        await b1.ConnectAsync(host, port, "PhongB_Chu");
+        await b2.ConnectAsync(host, port, "PhongB_Khach");
+        Console.WriteLine("  [DUNG] 4 client đã kết nối thành công tới Server.");
 
-    await Task.WhenAll(actorA.DrawDeckCardAsync(), actorB.DrawDeckCardAsync());
-    await Task.Delay(300);
+        var codeA = await a1.CreateRoomAsync();
+        var codeB = await b1.CreateRoomAsync();
+        Console.WriteLine($"  [DUNG] Tạo đồng thời 2 phòng độc lập: Phòng A = {codeA}, Phòng B = {codeB}");
+        if (codeA == codeB) { Console.WriteLine("  [SAI]  Hai phòng bị trùng mã!"); failed++; }
 
-    long verA = a1.CurrentStateVersion;
-    long verB = b1.CurrentStateVersion;
-    bool isolated = verA >= 3 && verB >= 3 && a1.CurrentRoom?.RoomCode == codeA && b1.CurrentRoom?.RoomCode == codeB;
-    Console.WriteLine(isolated
-        ? $"  [DUNG] Cô lập trạng thái chuẩn xác: Phòng {codeA} (StateVer={verA}), Phòng {codeB} (StateVer={verB}), không rò rỉ gói tin."
-        : $"  [SAI]  Sai lệch trạng thái giữa 2 phòng (verA={verA}, verB={verB}).");
-    if (!isolated) failed++;
+        await a2.JoinRoomAsync(codeA);
+        await b2.JoinRoomAsync(codeB);
+        await a2.SetReadyAsync(true);
+        await b2.SetReadyAsync(true);
 
-    await Task.WhenAll(a1.LeaveRoomAsync(), a2.LeaveRoomAsync(), b1.LeaveRoomAsync(), b2.LeaveRoomAsync());
-    await Task.WhenAll(a1.DisconnectAsync(), a2.DisconnectAsync(), b1.DisconnectAsync(), b2.DisconnectAsync());
+        await Task.WhenAll(a1.StartGameAsync(), b1.StartGameAsync());
+
+        bool bothStarted = await WaitUntilAsync(() =>
+            ReadSnap(() => snapA1).HasValue &&
+            ReadSnap(() => snapA2).HasValue &&
+            ReadSnap(() => snapB1).HasValue &&
+            ReadSnap(() => snapB2).HasValue);
+
+        Console.WriteLine(bothStarted
+            ? "  [DUNG] Cả 2 phòng đều chuyển sang IN_GAME và nhận GameSnapshot riêng biệt."
+            : "  [SAI]  Thiếu GameSnapshot khởi tạo ở một trong hai phòng.");
+        if (!bothStarted) { failed++; return; }
+
+        // Chọn vé ban đầu song song ở cả 2 phòng
+        var tA1 = FirstPendingTicket(ReadSnap(() => snapA1)!.Value, a1.PlayerId);
+        var tA2 = FirstPendingTicket(ReadSnap(() => snapA2)!.Value, a2.PlayerId);
+        var tB1 = FirstPendingTicket(ReadSnap(() => snapB1)!.Value, b1.PlayerId);
+        var tB2 = FirstPendingTicket(ReadSnap(() => snapB2)!.Value, b2.PlayerId);
+        if (tA1.Count == 0 || tA2.Count == 0 || tB1.Count == 0 || tB2.Count == 0)
+        {
+            Console.WriteLine("  [SAI]  Thiếu danh sách pendingTickets ở ít nhất một client.");
+            failed++;
+            return;
+        }
+
+        long verStartA = a1.CurrentStateVersion;
+        long verStartB = b1.CurrentStateVersion;
+
+        await Task.WhenAll(
+            a1.KeepTicketsAsync(tA1),
+            a2.KeepTicketsAsync(tA2),
+            b1.KeepTicketsAsync(tB1),
+            b2.KeepTicketsAsync(tB2)
+        );
+
+        await WaitUntilAsync(() =>
+            a1.CurrentStateVersion >= verStartA + 2 &&
+            b1.CurrentStateVersion >= verStartB + 2 &&
+            !string.IsNullOrEmpty(ReadTurnPlayerId(ReadSnap(() => snapA1))) &&
+            !string.IsNullOrEmpty(ReadTurnPlayerId(ReadSnap(() => snapB1))));
+
+        // Thực hiện 1 lượt rút bài ở Phòng A và 1 lượt rút bài ở Phòng B song song
+        var curA = ReadTurnPlayerId(ReadSnap(() => snapA1));
+        var curB = ReadTurnPlayerId(ReadSnap(() => snapB1));
+        var actorA = string.Equals(curA, a1.PlayerId, StringComparison.OrdinalIgnoreCase) ? a1 : a2;
+        var actorB = string.Equals(curB, b1.PlayerId, StringComparison.OrdinalIgnoreCase) ? b1 : b2;
+
+        long verBeforeDrawA = a1.CurrentStateVersion;
+        long verBeforeDrawB = b1.CurrentStateVersion;
+
+        await Task.WhenAll(actorA.DrawDeckCardAsync(), actorB.DrawDeckCardAsync());
+
+        await WaitUntilAsync(() =>
+            a1.CurrentStateVersion > verBeforeDrawA &&
+            b1.CurrentStateVersion > verBeforeDrawB);
+
+        long verA = a1.CurrentStateVersion;
+        long verB = b1.CurrentStateVersion;
+        bool noRoomLeak;
+        lock (snapLock)
+        {
+            noRoomLeak = roomCodesA.Count > 0 && roomCodesA.All(c => c == codeA)
+                      && roomCodesB.Count > 0 && roomCodesB.All(c => c == codeB);
+        }
+
+        bool isolated = verA >= 3 && verB >= 3
+            && a1.CurrentRoom?.RoomCode == codeA && a2.CurrentRoom?.RoomCode == codeA
+            && b1.CurrentRoom?.RoomCode == codeB && b2.CurrentRoom?.RoomCode == codeB
+            && noRoomLeak;
+
+        Console.WriteLine(isolated
+            ? $"  [DUNG] Cô lập trạng thái chuẩn xác: Phòng {codeA} (StateVer={verA}), Phòng {codeB} (StateVer={verB}), không rò rỉ gói tin."
+            : $"  [SAI]  Sai lệch trạng thái giữa 2 phòng (verA={verA}, verB={verB}, noRoomLeak={noRoomLeak}).");
+        if (!isolated) failed++;
+    }
+    finally
+    {
+        await SafeCleanupAsync(leaveRoom: true, a1, a2, b1, b2);
+    }
 
     Console.WriteLine();
     Console.WriteLine(failed == 0
         ? "KẾT QUẢ E2E ĐA PHÒNG: TẤT CẢ CA KIỂM THỬ ĐẠT 100%"
         : $"KẾT QUẢ E2E ĐA PHÒNG: {failed} ca SAI");
 }
+
+// ======================================================================= kiểm thử bản đồ & logic
 
 void MapScenario(string[] a)
 {
@@ -315,31 +449,42 @@ void MapScenario(string[] a)
         $"tổng điểm tuyến {MapValidator.TotalPoints(m)}");
     if (errs.Count == 0) Console.WriteLine("  [DUNG] dữ liệu bản đồ hợp lệ");
 }
+
 void LogicScenario(string[] a)
 {
     var map = MapData.Load(a.Length > 1 ? a[1] : null);
     var ids = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
     var gs = GameSetup.Create(map, ids, new[] { "Red", "Blue", "Green" }, new Random(1));
     void Check(string what, bool ok) { Console.WriteLine($"  [{(ok ? "DUNG" : "SAI")}] {what}"); if (!ok) failed++; }
+
     Section("KHỞI TẠO VÁN (3 người)");
     Check("3 người chơi, mỗi người 4 thẻ", gs.Players.Count == 3 && gs.Players.All(p => p.HandCards.Count == 4));
     Check("mỗi người có 3 vé chờ chọn", gs.Players.All(p => p.PendingTickets.Count == 3));
     Check("5 thẻ mở, có dưới 3 đầu máy", gs.FaceUpCards.Count == 5 && gs.FaceUpCards.Count(c => c.IsLocomotive) < 3);
     Check("chồng rút còn 110-12-5 = 93 (cộng chồng bỏ nếu lật lại)", gs.TrainCardDeck.Count + gs.TrainCardDiscardPile.Count == 93);
-    Check("chồng vé còn 60-9 = 51", gs.DestinationTicketDeck.Count == 51);
-    Check("56 tuyến, chưa tuyến nào có chủ", gs.Routes.Count == 56 && gs.Routes.All(r => !r.IsClaimed()));
+    int expectedTickets = map.DestinationTickets.Count - 9;
+    Check($"chồng vé còn {map.DestinationTickets.Count}-9 = {expectedTickets}", gs.DestinationTicketDeck.Count == expectedTickets);
+    Check($"{map.Routes.Count} tuyến, chưa tuyến nào có chủ", gs.Routes.Count == map.Routes.Count && gs.Routes.All(r => !r.IsClaimed()));
     Check("có người đi đầu hợp lệ", gs.Players.Any(p => p.MatchPlayerId == gs.CurrentPlayerId));
+
     DrawChecks(gs, Check);
     ClaimChecks(map, Check);
     TicketChecks(map, Check);
     EndGameChecks(map, Check);
+
+    Console.WriteLine();
+    Console.WriteLine(failed == 0
+        ? "KẾT QUẢ LOGIC: TẤT CẢ CA KIỂM THỬ ĐẠT 100%"
+        : $"KẾT QUẢ LOGIC: {failed} ca SAI");
 }
+
 void DrawChecks(GameState gs, Action<string, bool> check)
 {
     var rng = new Random(2);
     Section("LUẬT RÚT THẺ TÀU");
     TrainCard Loco() => new TrainCard { CardId = Guid.NewGuid(), ColorCode = "LOCOMOTIVE", IsLocomotive = true };
     foreach (var p in gs.Players) { p.DestinationTickets.Add(p.PendingTickets[0]); p.PendingTickets.Clear(); }
+    gs.IsSetupPhase = false;
 
     var first = gs.CurrentPlayerId;
     var other = gs.Players.First(p => p.MatchPlayerId != first).MatchPlayerId;
@@ -385,6 +530,7 @@ void DrawChecks(GameState gs, Action<string, bool> check)
     gs.TrainCardDiscardPile.Clear();
     check("hết sạch thẻ: báo NO_CARDS", TrainCardRules.DrawFromDeck(gs, cur, rng).ErrorCode == "NO_CARDS");
 }
+
 void ClaimChecks(MapData map, Action<string, bool> check)
 {
     Section("LUẬT CHIẾM TUYẾN");
@@ -395,11 +541,15 @@ void ClaimChecks(MapData map, Action<string, bool> check)
         var g = GameSetup.Create(map, Enumerable.Range(0, n).Select(_ => Guid.NewGuid()).ToList(),
             new[] { "Red", "Blue", "Green", "Yellow" }, rng);
         foreach (var p in g.Players) { p.DestinationTickets.Add(p.PendingTickets[0]); p.PendingTickets.Clear(); }
+        g.IsSetupPhase = false;
         return g;
     }
     void Hand(Player p, params string[] colors) { p.HandCards.Clear(); p.HandCards.AddRange(colors.Select(C)); }
     List<Guid> Ids(Player p) => p.HandCards.Select(c => c.CardId).ToList();
-    bool Single(GameState g, Route r) => g.Routes.Count(x => x.CityACode == r.CityACode && x.CityBCode == r.CityBCode) == 1;
+    bool SamePair(Route x, Route y) =>
+        (x.CityACode == y.CityACode && x.CityBCode == y.CityBCode) ||
+        (x.CityACode == y.CityBCode && x.CityBCode == y.CityACode);
+    bool Single(GameState g, Route r) => g.Routes.Count(x => SamePair(x, r)) == 1;
     Route Gray(GameState g) => g.Routes.First(r => r.IsGrayRoute() && r.RouteLength >= 2 && Single(g, r));
     string Col(Route r) => r.IsGrayRoute() ? "RED" : r.ColorCode!;
     ActionResult ClaimWith(GameState g, Player p, Route r)
@@ -410,7 +560,7 @@ void ClaimChecks(MapData map, Action<string, bool> check)
     (Route, Route) Dbl(GameState g)
     {
         var a = g.Routes.First(r => !Single(g, r) && r.ParallelIndex == 1);
-        return (a, g.Routes.First(r => r.CityACode == a.CityACode && r.CityBCode == a.CityBCode && r.ParallelIndex == 2));
+        return (a, g.Routes.First(r => SamePair(r, a) && r.ParallelIndex == 2));
     }
 
     // --- các ca lỗi ---
@@ -481,6 +631,7 @@ void ClaimChecks(MapData map, Action<string, bool> check)
     TrainCardRules.DrawFromDeck(g6, m6.MatchPlayerId, rng);
     check("đã rút thẻ giữa lượt thì không chiếm tuyến được", ClaimWith(g6, m6, Gray(g6)).ErrorCode == "ACTION_ALREADY_TAKEN");
 }
+
 void TicketChecks(MapData map, Action<string, bool> check)
 {
     Section("VÉ NHIỆM VỤ VÀ TÍNH ĐIỂM");
@@ -521,10 +672,11 @@ void TicketChecks(MapData map, Action<string, bool> check)
         k1.Ok && k1.TurnEnded && cur.DestinationTickets.Count == 3 && g.CurrentPlayerId != cur.MatchPlayerId);
 
     var cur2 = g.GetCurrentPlayer();
-    g.DestinationTicketDeck.RemoveRange(3, g.DestinationTicketDeck.Count - 3);
+    if (g.DestinationTicketDeck.Count > 2)
+        g.DestinationTicketDeck.RemoveRange(2, g.DestinationTicketDeck.Count - 2);
     var disc = g.DestinationTicketDiscardPile.Count;
     var d2 = TicketRules.DrawTickets(g, cur2.MatchPlayerId, rng);
-    check("chồng vé còn 3: xáo chồng bỏ về chồng rút rồi mới rút",
+    check("chồng vé dưới 3 lá: xáo chồng bỏ về chồng rút rồi mới rút",
         d2.Ok && disc > 0 && g.DestinationTicketDiscardPile.Count == 0 && cur2.PendingTickets.Count == 3);
     TicketRules.KeepTickets(g, cur2.MatchPlayerId, new List<string> { cur2.PendingTickets[0].TicketCode });
     var cur3 = g.GetCurrentPlayer();
@@ -544,7 +696,7 @@ void TicketChecks(MapData map, Action<string, bool> check)
 
     var h4 = NewGame(4);
     var q = h4.Players[0];
-    var t1 = Rt(h4, "HANOI", "NINHBINH", 1); var t2 = Rt(h4, "HANOI", "NINHBINH", 2);
+    var t1 = Rt(h4, "NINHBINH", "THANHHOA", 1); var t2 = Rt(h4, "NINHBINH", "THANHHOA", 2);
     t1.SetOwner(q.MatchPlayerId); t2.SetOwner(q.MatchPlayerId);
     check("sở hữu cả hai nhánh tuyến đôi: đi được qua cả hai nhánh", Scoring.LongestTrail(h4, q.MatchPlayerId) == 2 * t1.RouteLength);
 
@@ -565,6 +717,7 @@ void TicketChecks(MapData map, Action<string, bool> check)
     check("xếp hạng: 25 điểm đứng nhất, -2 điểm đứng cuối",
         res[0].MatchPlayerId == f0.MatchPlayerId && res[0].Place == 1 && res[^1].Total == -2 && res[^1].Place == 3);
 }
+
 void EndGameChecks(MapData map, Action<string, bool> check)
 {
     Section("TRẢI QUA CẢ VÁN VÀ KẾT THÚC TRẬN");
@@ -574,6 +727,7 @@ void EndGameChecks(MapData map, Action<string, bool> check)
 
     var fr = New3();
     foreach (var pl in fr.Players) { pl.DestinationTickets.Add(pl.PendingTickets[0]); pl.PendingTickets.Clear(); }
+    fr.IsSetupPhase = false;
     var order = fr.Players.Select(pl => pl.MatchPlayerId).ToList();
     fr.CurrentPlayerId = order[0];
     fr.StartFinalRound();
@@ -654,6 +808,7 @@ void PlayBot(MapData map, int n, int seed, Action<string, bool> check)
             {
                 int any = gs.FaceUpCards.FindIndex(c => !c.IsLocomotive);
                 if (any >= 0) dr = TrainCardRules.DrawFaceUp(gs, id, any, rng);
+                else if (k == 0 && gs.FaceUpCards.Count > 0) dr = TrainCardRules.DrawFaceUp(gs, id, 0, rng);
             }
             if (!dr.Ok) break;
             turnEnded = dr.TurnEnded;
@@ -687,9 +842,11 @@ void PlayBot(MapData map, int n, int seed, Action<string, bool> check)
         Console.WriteLine("    " + string.Join(" | ", results.Select(x =>
             $"hạng {x.Place}: {x.Total} điểm (tuyến {x.RouteScore}, vé +{x.TicketBonus}/-{x.TicketPenalty}, dài nhất {x.LongestRouteLength})")));
 }
+
 void Usage()
 {
     Console.WriteLine("Cách dùng:");
+    Console.WriteLine("  logic     [đường_dẫn_map.json]");
     Console.WriteLine("  auth      <host> <port> <firebaseApiKey> <email> <password> [username]");
     Console.WriteLine("  rooms     [host] [port]  (server phải chạy với --dev)");
     Console.WriteLine("  multiroom [host] [port]  (kiểm thử 2 phòng / 4 client chạy song song, server chạy với --dev)");
