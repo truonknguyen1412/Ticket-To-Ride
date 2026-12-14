@@ -7,16 +7,20 @@ namespace TicketToRide.Server;
 
 public sealed class RoomManager
 {
+    public sealed record RoomSummary(string Code, RoomStatus Status, int MemberCount, int StateVersion, string HostId);
+
     readonly ConcurrentDictionary<string, Room> _rooms = new();
     readonly ConcurrentDictionary<string, string> _roomOfPlayer = new();
     readonly SessionManager _sessions;
     readonly SqlMatchPersistence? _persistence;
+    readonly ServerLogger? _log;
     readonly MapData? _sharedMap;
 
-    public RoomManager(SessionManager sessions, SqlMatchPersistence? persistence = null)
+    public RoomManager(SessionManager sessions, SqlMatchPersistence? persistence = null, ServerLogger? log = null)
     {
         _sessions = sessions;
         _persistence = persistence;
+        _log = log;
         try { _sharedMap = MapData.Load(); } catch { _sharedMap = null; }
     }
 
@@ -31,7 +35,7 @@ public sealed class RoomManager
         {
             var code = RandomNumberGenerator.GetInt32(0, 1_000_000).ToString("D6");
             var effectiveEngine = engine ?? new MatchGameEngine(_sharedMap);
-            var room = new Room(code, host, _sessions, this, effectiveEngine, _persistence, isMatchReadyCheck, isRankedMatch, matchmaking);
+            var room = new Room(code, host, _sessions, this, effectiveEngine, _persistence, isMatchReadyCheck, isRankedMatch, matchmaking, _log);
             if (_rooms.TryAdd(code, room))
             {
                 Bind(host, code);
@@ -45,11 +49,24 @@ public sealed class RoomManager
     public Room? Find(string code) => _rooms.TryGetValue(code, out var r) ? r : null;
     public Room? FindByPlayer(string playerId) => _roomOfPlayer.TryGetValue(playerId, out var code) ? Find(code) : null;
 
+    public IReadOnlyList<RoomSummary> GetAllRoomsSnapshot()
+    {
+        return _rooms.Values
+            .Select(r => new RoomSummary(
+                r.Code,
+                r.Status,
+                r.GetMembersSnapshot().Count,
+                r.CurrentStateVersion,
+                r.HostId))
+            .OrderBy(x => x.Code)
+            .ToList();
+    }
+
     public bool HasActiveMemberForAccountKey(string accountKey)
     {
         foreach (var room in _rooms.Values)
         {
-            foreach (var m in room.Members)
+            foreach (var m in room.GetMembersSnapshot())
             {
                 var rawId = m.Session.AccountId ?? m.Session.DbAccountId?.ToString();
                 var key = !string.IsNullOrWhiteSpace(rawId)
@@ -72,7 +89,7 @@ public sealed class RoomManager
     {
         foreach (var room in _rooms.Values.ToArray())
         {
-            foreach (var m in room.Members.Where(m =>
+            foreach (var m in room.GetMembersSnapshot().Where(m =>
             {
                 var rawId = m.Session.AccountId ?? m.Session.DbAccountId?.ToString();
                 var key = !string.IsNullOrWhiteSpace(rawId)

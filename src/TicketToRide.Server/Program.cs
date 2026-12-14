@@ -32,6 +32,6 @@ var options = new ServerOptions
 var server = new GameServer(options, log);
 server.Start();
 
-log.Info("HE THONG", "Nhấn Enter để dừng server...");
-Console.ReadLine();
+log.Info("HE THONG", "Gõ /help để xem các lệnh quản trị Server, hoặc /stop để dừng server...");
+while (server.ExecuteConsoleCommand(Console.ReadLine())) { }
 server.Stop();

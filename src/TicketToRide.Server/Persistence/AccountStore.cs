@@ -54,7 +54,7 @@ public sealed class AccountStore
 
     // ------------------------------------------------------------ khởi tạo & kiểm tra kết nối
 
-    /// <summary>Kiểm tra kết nối tới SQL Server và xác nhận bảng dbo.Accounts trong TicketToRideVietNam đã sẵn sàng.</summary>
+    /// <summary>Kiểm tra kết nối tới SQL Server, xác nhận bảng dbo.Accounts và tự động tạo bảng dbo.Friendships nếu chưa có.</summary>
     public void Initialize()
     {
         lock (_initLock)
@@ -70,6 +70,26 @@ public sealed class AccountStore
             if (objId == null || objId == DBNull.Value)
                 throw new InvalidOperationException(
                     $"Database [{_databaseName}] chưa có bảng dbo.Accounts. Hãy chạy file Ticket-To-Ride.sql trên SQL Server trước.");
+
+            using var cmdFriend = cn.CreateCommand();
+            cmdFriend.CommandText = @"
+IF OBJECT_ID(N'dbo.Friendships', N'U') IS NULL
+BEGIN
+    CREATE TABLE dbo.Friendships (
+        RequesterId    uniqueidentifier NOT NULL,
+        AddresseeId    uniqueidentifier NOT NULL,
+        Status         nvarchar(10)     NOT NULL CONSTRAINT DF_Friendships_Status DEFAULT N'Pending',
+        CreatedAtUtc   datetime2(0)     NOT NULL CONSTRAINT DF_Friendships_Created DEFAULT SYSUTCDATETIME(),
+        RespondedAtUtc datetime2(0)     NULL,
+        CONSTRAINT PK_Friendships PRIMARY KEY (RequesterId, AddresseeId),
+        CONSTRAINT FK_Friendships_Requester FOREIGN KEY (RequesterId) REFERENCES dbo.Accounts(AccountId),
+        CONSTRAINT FK_Friendships_Addressee FOREIGN KEY (AddresseeId) REFERENCES dbo.Accounts(AccountId),
+        CONSTRAINT CK_Friendships_NotSelf CHECK (RequesterId <> AddresseeId),
+        CONSTRAINT CK_Friendships_Status CHECK (Status IN (N'Pending', N'Accepted'))
+    );
+    CREATE INDEX IX_Friendships_Addressee ON dbo.Friendships (AddresseeId);
+END";
+            cmdFriend.ExecuteNonQuery();
 
             _ready = true;
         }
@@ -154,6 +174,7 @@ ORDER BY COALESCE(m.EndedAtUtc, SYSUTCDATETIME()) DESC, mr.MatchId DESC";
 
         return list;
     }
+
     /// <summary>true nếu đã có người dùng tên này (so sánh theo collation của DB, thường không phân biệt hoa thường).</summary>
     public async Task<bool> UsernameExistsAsync(string username, CancellationToken ct = default)
     {
@@ -165,6 +186,7 @@ ORDER BY COALESCE(m.EndedAtUtc, SYSUTCDATETIME()) DESC, mr.MatchId DESC";
         cmd.Parameters.Add("@name", SqlDbType.NVarChar, 50).Value = username;
         return await cmd.ExecuteScalarAsync(ct) != null;
     }
+
     /// <summary>Đăng ký: thêm hồ sơ mới vào dbo.Accounts. Created = false nếu Uid đã tồn tại.</summary>
     public async Task<(bool Created, AccountRecord Record)> TryCreateAsync(
         string uid, string email, string username, CancellationToken ct = default)
@@ -302,6 +324,7 @@ WHERE Uid = @uid";
         var maxBase = Math.Max(1, 50 - suffix.Length);
         return (baseName.Length > maxBase ? baseName[..maxBase] : baseName) + suffix;
     }
+
     // ------------------------------------------------------------ dbo.Friendships
 
     public async Task<AccountRecord?> FindByUsernameAsync(string username, CancellationToken ct = default)
@@ -429,6 +452,7 @@ WHERE f.RequesterId = @me OR f.AddresseeId = @me";
             list.Add(new FriendRow(rd.GetGuid(0), rd.GetString(1), rd.GetInt32(2), rd.GetString(3) == "Accepted", rd.GetInt32(4) == 1));
         return list;
     }
+
     // ------------------------------------------------------------ dbo.Rooms & dbo.RoomPlayers
 
     public async Task<Guid> CreateRoomAsync(Guid hostAccountId, string roomName, byte maxPlayers = 4, CancellationToken ct = default)
