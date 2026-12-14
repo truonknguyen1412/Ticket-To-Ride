@@ -55,8 +55,78 @@ public class GameState
         if (!IsFinalRound)
         {
             IsFinalRound = true;
-            RemainingFinalTurns = Players.Count;
+            int activeCount = Players.Count(p => p.PlayerStatus != PlayerStatus.Left);
+            RemainingFinalTurns = Math.Max(1, activeCount) + 1;
         }
+    }
+
+    /// <summary>
+    /// Đánh dấu người chơi rời trận, trả vé đang chờ chọn về chồng bỏ,
+    /// đồng bộ vòng cuối và chuyển lượt nếu đang là lượt của họ.
+    /// </summary>
+    public bool MarkPlayerLeft(Guid matchPlayerId)
+    {
+        var p = Players.FirstOrDefault(x => x.MatchPlayerId == matchPlayerId);
+        if (p == null || p.PlayerStatus == PlayerStatus.Left)
+            return false;
+
+        bool wasCurrentTurn = CurrentPlayerId == matchPlayerId;
+        bool wasSetup = IsSetupPhase;
+
+        // Nếu đang vòng cuối và người rời chưa tới lượt cuối của họ thì giảm 1 lượt cuối
+        if (IsFinalRound && !IsGameEnded() && !wasCurrentTurn)
+        {
+            int dist = GetActiveTurnDistance(CurrentPlayerId, matchPlayerId);
+            if (dist > 0 && dist < RemainingFinalTurns)
+                RemainingFinalTurns--;
+        }
+
+        p.PlayerStatus = PlayerStatus.Left;
+
+        if (p.PendingTickets.Count > 0)
+        {
+            DestinationTicketDiscardPile.AddRange(p.PendingTickets);
+            p.PendingTickets.Clear();
+        }
+
+        if (IsSetupPhase && Players
+            .Where(x => x.PlayerStatus != PlayerStatus.Left)
+            .All(x => x.PendingTickets.Count == 0))
+        {
+            IsSetupPhase = false;
+        }
+
+        int activeRemaining = Players.Count(x => x.PlayerStatus != PlayerStatus.Left);
+        if (activeRemaining == 0)
+        {
+            if (IsFinalRound) RemainingFinalTurns = 0;
+        }
+        else if (wasCurrentTurn && !IsGameEnded())
+        {
+            int savedTurn = TurnNumber;
+            MoveToNextPlayer();
+            if (wasSetup) TurnNumber = savedTurn;
+        }
+
+        IncrementStateVersion();
+        return true;
+    }
+
+    int GetActiveTurnDistance(Guid fromPlayerId, Guid targetPlayerId)
+    {
+        int startIndex = Players.FindIndex(p => p.MatchPlayerId == fromPlayerId);
+        if (startIndex < 0) return -1;
+
+        int distance = 0;
+        for (int step = 1; step <= Players.Count; step++)
+        {
+            int idx = (startIndex + step) % Players.Count;
+            var candidate = Players[idx];
+            if (candidate.PlayerStatus == PlayerStatus.Left) continue;
+            distance++;
+            if (candidate.MatchPlayerId == targetPlayerId) return distance;
+        }
+        return -1;
     }
 
     public bool IsGameEnded() => IsFinalRound && RemainingFinalTurns <= 0;

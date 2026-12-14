@@ -1,7 +1,6 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text;
+﻿using TicketToRide.Shared.Enums;
 using TicketToRide.Shared.Models;
+
 namespace TicketToRide.Shared.GameLogic;
 
 /// <summary>Luật chiếm tuyến (mục 6) và điểm tuyến (mục 6.1).</summary>
@@ -11,11 +10,17 @@ public static class RouteRules
 
     public static int PointsFor(int length) => length >= 1 && length <= 6 ? Points[length] : 0;
 
-    public static ActionResult TryClaim(GameState gs, Guid playerId, string routeCode, IReadOnlyList<Guid> cardIds)
+    public static ActionResult TryClaim(
+        GameState gs,
+        Guid playerId,
+        string routeCode,
+        IReadOnlyList<Guid> cardIds,
+        Random? rng = null)
     {
         if (gs.IsGameEnded()) return ActionResult.Fail("GAME_ENDED", "Ván chơi đã kết thúc");
         var player = gs.Players.FirstOrDefault(p => p.MatchPlayerId == playerId);
         if (player == null) return ActionResult.Fail("NOT_IN_MATCH", "Không phải người chơi trong ván");
+        if (player.PlayerStatus == PlayerStatus.Left) return ActionResult.Fail("PLAYER_LEFT", "Người chơi đã rời khỏi ván");
         if (gs.IsSetupPhase) return ActionResult.Fail("SETUP_NOT_DONE", "Chờ mọi người chọn vé nhiệm vụ ban đầu");
         if (gs.CurrentPlayerId != playerId) return ActionResult.Fail("NOT_YOUR_TURN", "Chưa tới lượt của bạn");
         if (player.PendingTickets.Count > 0) return ActionResult.Fail("TICKETS_PENDING", "Cần chọn vé nhiệm vụ trước");
@@ -26,8 +31,7 @@ public static class RouteRules
         if (route.IsClaimed()) return ActionResult.Fail("ROUTE_CLAIMED", "Tuyến đã có người chiếm");
 
         // Tuyến đôi: 2-3 người chỉ 1 nhánh; 4 người được cả 2 nhánh nhưng không cùng một người
-        foreach (var s in gs.Routes.Where(r => r != route && r.CityACode == route.CityACode
-                                               && r.CityBCode == route.CityBCode && r.IsClaimed()))
+        foreach (var s in gs.Routes.Where(r => r != route && r.IsClaimed() && IsSameCityPair(r, route)))
         {
             if (gs.Players.Count < 4)
                 return ActionResult.Fail("DOUBLE_ROUTE_BLOCKED", "Trận dưới 4 người chỉ được chiếm một nhánh của tuyến đôi");
@@ -44,12 +48,17 @@ public static class RouteRules
         if (found.Any(c => c == null)) return ActionResult.Fail("CARDS_NOT_IN_HAND", "Có thẻ không nằm trong tay bạn");
         var chosen = found.Select(c => c!).ToList();
 
-        var colors = chosen.Where(c => !c.IsLocomotive).Select(c => c.ColorCode).Distinct().ToList();
+        var colors = chosen
+            .Where(c => !c.IsLocomotive)
+            .Select(c => c.ColorCode ?? "")
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
         if (route.IsGrayRoute())
         {
             if (colors.Count > 1) return ActionResult.Fail("MIXED_COLORS", "Tuyến xám chỉ dùng một màu (và đầu máy)");
         }
-        else if (colors.Any(c => c != route.ColorCode))
+        else if (colors.Any(c => !string.Equals(c, route.ColorCode, StringComparison.OrdinalIgnoreCase)))
         {
             return ActionResult.Fail("WRONG_COLOR", "Thẻ không đúng màu tuyến");
         }
@@ -57,11 +66,18 @@ public static class RouteRules
         // Hợp lệ: thực hiện
         player.RemoveTrainCards(chosen);
         gs.TrainCardDiscardPile.AddRange(chosen);
+        TrainCardRules.RefillFaceUp(gs, rng ?? Random.Shared);
+
         route.SetOwner(playerId);
         player.UpdateRemainingTrains(player.RemainingTrains - route.RouteLength);
         player.UpdateRouteScore(PointsFor(route.RouteLength));
         if (player.RemainingTrains <= 2) gs.StartFinalRound();
         gs.EndTurn();
+        gs.IncrementStateVersion();
         return new ActionResult(true, TurnEnded: true);
     }
+
+    static bool IsSameCityPair(Route a, Route b) =>
+        (a.CityACode == b.CityACode && a.CityBCode == b.CityBCode) ||
+        (a.CityACode == b.CityBCode && a.CityBCode == b.CityACode);
 }

@@ -56,7 +56,7 @@ public sealed class GameClient : IDisposable
     static string GetClientMapVersion()
     {
         try { return MapData.Load().MapVersion; }
-        catch { return "2.1"; }
+        catch { return "2.0"; }
     }
 
     public async Task ConnectAsync(string host, int port, string playerName)

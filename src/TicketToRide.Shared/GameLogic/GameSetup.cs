@@ -1,7 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text;
-using TicketToRide.Shared.Models;
+﻿using TicketToRide.Shared.Models;
 
 namespace TicketToRide.Shared.GameLogic;
 
@@ -33,6 +30,7 @@ public static class GameSetup
             ColorCode = r.ColorCode,
         }).ToList();
 
+        // 110 thẻ tàu: 8 màu x 12 + 14 đầu máy
         for (int i = 0; i < 12; i++)
             foreach (var c in CardColors)
                 gs.TrainCardDeck.Add(new TrainCard { CardId = Guid.NewGuid(), ColorCode = c });
@@ -66,15 +64,8 @@ public static class GameSetup
             gs.Players.Add(p);
         }
 
-        int safety = 0;
-        do
-        {
-            gs.TrainCardDiscardPile.AddRange(gs.FaceUpCards);
-            gs.FaceUpCards.Clear();
-            for (int k = 0; k < 5 && gs.TrainCardDeck.Count > 0; k++)
-                gs.FaceUpCards.Add(TakeTop(gs.TrainCardDeck));
-            safety++;
-        } while (gs.FaceUpCards.Count(c => c.IsLocomotive) >= 3 && gs.TrainCardDeck.Count >= 5 && safety < 20);
+        // Lật 5 thẻ mở và tự động xử lý nếu có từ 3 đầu máy
+        TrainCardRules.RefillFaceUp(gs, rng);
 
         gs.CurrentPlayerId = gs.Players[rng.Next(gs.Players.Count)].MatchPlayerId;
         return gs;

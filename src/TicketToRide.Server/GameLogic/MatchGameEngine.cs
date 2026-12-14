@@ -1,4 +1,4 @@
-using TicketToRide.Shared.Enums;
+﻿using TicketToRide.Shared.Enums;
 using TicketToRide.Shared.GameLogic;
 using TicketToRide.Shared.Models;
 using TicketToRide.Shared.Net;
@@ -23,6 +23,7 @@ public sealed class MatchGameEngine : IGameEngine
     public int StateVersion { get { lock (_sync) return (int)(_gs?.StateVersion ?? 0); } }
     public string CurrentTurnPlayerId { get { lock (_sync) return _gs == null ? "" : _matchPlayerToSession.GetValueOrDefault(_gs.CurrentPlayerId, ""); } }
     public bool IsSetupTicketsPhase { get { lock (_sync) return _gs?.IsSetupPhase ?? false; } }
+    public bool IsGameEnded { get { lock (_sync) return _gs?.IsGameEnded() ?? false; } }
 
     public void EnsureInitialized(IReadOnlyList<Member> members)
     {
@@ -64,18 +65,46 @@ public sealed class MatchGameEngine : IGameEngine
     {
         lock (_sync)
         {
-            if (_gs == null) return;
+            if (_gs == null || _gs.IsGameEnded()) return;
+
             foreach (var m in members)
             {
                 if (m.Session.State == ConnState.LeftMatch &&
                     _sessionToMatchPlayer.TryGetValue(m.Session.PlayerId, out var mpId))
                 {
                     var p = _gs.Players.FirstOrDefault(x => x.MatchPlayerId == mpId);
-                    if (p != null) p.PlayerStatus = PlayerStatus.Left;
+                    if (p != null && p.PlayerStatus != PlayerStatus.Left)
+                        p.PlayerStatus = PlayerStatus.Left;
                 }
             }
+
+            // Nếu người chơi đang có vé chờ chọn (đã rút vé giữa ván) mà hết giờ -> bắt buộc giữ ít nhất 1 vé (chọn vé ít điểm nhất)
+            var cur = _gs.Players.FirstOrDefault(x => x.MatchPlayerId == _gs.CurrentPlayerId);
+            if (cur != null && cur.PlayerStatus != PlayerStatus.Left && cur.PendingTickets.Count > 0)
+            {
+                var lowestTicket = cur.PendingTickets.OrderBy(t => t.Points).First();
+                var keepRes = TicketRules.KeepTickets(_gs, cur.MatchPlayerId, new[] { lowestTicket.TicketCode });
+                if (keepRes.Ok) return;
+            }
+
             _gs.MoveToNextPlayer();
             _gs.IncrementStateVersion();
+        }
+    }
+
+    /// <summary>
+    /// Đánh dấu người chơi rời trận trong GameState (áp dụng cả khi đang SetupPhase hoặc chưa tới lượt họ).
+    /// StateVersion đã được tăng bên trong GameState.MarkPlayerLeft.
+    /// </summary>
+    public (bool Changed, bool GameEnded) MarkPlayerLeft(string playerId)
+    {
+        lock (_sync)
+        {
+            if (_gs == null || !_sessionToMatchPlayer.TryGetValue(playerId, out var mpId))
+                return (false, false);
+
+            bool changed = _gs.MarkPlayerLeft(mpId);
+            return (changed, _gs.IsGameEnded());
         }
     }
 
@@ -108,7 +137,7 @@ public sealed class MatchGameEngine : IGameEngine
                         var p = msg.ReadPayload<ClaimRoutePayload>();
                         if (p == null || string.IsNullOrWhiteSpace(p.RouteCode) || p.CardIds == null)
                             return (false, ErrorCodes.BadPayload, "Thiếu thông tin chiếm tuyến", null, false);
-                        res = RouteRules.TryClaim(_gs, matchPlayerId, p.RouteCode, p.CardIds);
+                        res = RouteRules.TryClaim(_gs, matchPlayerId, p.RouteCode, p.CardIds, _rng);
                         break;
                     }
                 case MessageTypes.DrawTickets:
@@ -152,6 +181,20 @@ public sealed class MatchGameEngine : IGameEngine
     public List<object>? GetFinalResults()
     {
         lock (_sync) return (_gs == null || !_gs.IsGameEnded()) ? null : BuildResults(_gs);
+    }
+
+    public List<(string PlayerId, PlayerResult Result)>? GetRawFinalResults()
+    {
+        lock (_sync)
+        {
+            if (_gs == null || !_gs.IsGameEnded()) return null;
+            var raw = GameFlow.GetResults(_gs);
+            if (raw == null) return null;
+            return raw.Select(r => (
+                _matchPlayerToSession.GetValueOrDefault(r.MatchPlayerId, ""),
+                r
+            )).ToList();
+        }
     }
 
     List<object> BuildResults(GameState gs)

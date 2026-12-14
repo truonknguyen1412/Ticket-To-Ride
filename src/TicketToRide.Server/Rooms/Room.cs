@@ -596,12 +596,26 @@ public sealed class Room
             return;
         }
 
-        bool turnChanged = false;
-        if (_engine != null && !_engine.IsSetupTicketsPhase && _engine.CurrentTurnPlayerId == s.PlayerId)
+        bool stateChanged = false;
+        if (_engine is MatchGameEngine matchEngine)
+        {
+            var (changed, gameEnded) = matchEngine.MarkPlayerLeft(s.PlayerId);
+            if (gameEnded)
+            {
+                await TransitionToEndedAsync(byForfeit: false);
+                return;
+            }
+            if (changed)
+            {
+                ResetTurnTimerIfNeeded();
+                stateChanged = true;
+            }
+        }
+        else if (_engine != null && !_engine.IsSetupTicketsPhase && _engine.CurrentTurnPlayerId == s.PlayerId)
         {
             _engine.AdvanceTurnSkippingLeftMatch(_members);
             ResetTurnTimerIfNeeded();
-            turnChanged = true;
+            stateChanged = true;
         }
 
         if (_members.Count == 0)
@@ -618,7 +632,7 @@ public sealed class Room
 
         BroadcastConnection(s);
         Broadcast(Message.Create(MessageTypes.RoomUpdated, BuildUpdate()));
-        if (turnChanged) BroadcastPersonalizedSnapshots();
+        if (stateChanged) BroadcastPersonalizedSnapshots();
     }
 
     async Task OnConnectionLostAsync(string playerId)
@@ -766,7 +780,7 @@ public sealed class Room
         var activeMembers = _members.ToList();
 
         // Chỉ tính thưởng/phạt Rank & Uy tín ở chế độ Ghép trận (_isMatchReadyCheck == true)
-        // Phòng tạo tay chơi với bạn bè (_isMatchReadyCheck == false) không bị phạt khi rời trận
+        // Phòng tạo tay chơi với bạn bè (_isMatchReadyCheck == false) không tính Rank/Uy tín
         if (_sqlPersistence != null && _dbMatchId != null)
         {
             if (byForfeit)
@@ -774,9 +788,9 @@ public sealed class Room
                 try
                 {
                     bool applyPenaltyOrRank = _isMatchReadyCheck;
-                    int rankWin = (applyPenaltyOrRank && _isRankedMatch) ? 20 : 0;
-                    int rankLose = (applyPenaltyOrRank && _isRankedMatch) ? -15 : 0;
-                    int repWin = applyPenaltyOrRank ? 2 : 0;
+                    int rankWin = (applyPenaltyOrRank && _isRankedMatch) ? 50 : 0;
+                    int rankLose = (applyPenaltyOrRank && _isRankedMatch) ? -25 : 0;
+                    int repWin = applyPenaltyOrRank ? 5 : 0;
                     int repLose = applyPenaltyOrRank ? -10 : 0;
 
                     int place = 1;
@@ -793,7 +807,7 @@ public sealed class Room
                                 routeScore: 0,
                                 longestRouteBonus: 0,
                                 rankPointsChange: place == 1 ? rankWin : 0,
-                                reputationChange: place == 1 ? repWin : 0);
+                                reputationChange: repWin);
                         }
                         place++;
                     }
@@ -819,6 +833,82 @@ public sealed class Room
                 catch (Exception ex)
                 {
                     LogError($"Lỗi lưu MatchResults khi đối thủ rời trận: {ex.Message}");
+                }
+            }
+            else if (_engine is MatchGameEngine matchEngineForDb)
+            {
+                try
+                {
+                    var rawResults = matchEngineForDb.GetRawFinalResults();
+                    if (rawResults != null)
+                    {
+                        var sessionLookup = activeMembers
+                            .Select(m => m.Session)
+                            .Concat(_leftMatchSessions)
+                            .GroupBy(s => s.PlayerId)
+                            .ToDictionary(g => g.Key, g => g.First());
+
+                        bool applyPenaltyOrRank = _isMatchReadyCheck;
+
+                        // Kiểm tra trường hợp hòa đồng hạng nhất (bằng tổng điểm, số vé hoàn thành và thưởng tuyến dài nhất)
+                        var topActive = rawResults
+                            .Where(x => !sessionLookup.TryGetValue(x.PlayerId, out var s) || s.State != ConnState.LeftMatch)
+                            .OrderBy(x => x.Result.Place)
+                            .FirstOrDefault();
+
+                        int tiedFirstCount = topActive.Result == null
+                            ? 0
+                            : rawResults.Count(x =>
+                                (!sessionLookup.TryGetValue(x.PlayerId, out var s) || s.State != ConnState.LeftMatch)
+                                && x.Result.Total == topActive.Result.Total
+                                && x.Result.CompletedTickets == topActive.Result.CompletedTickets
+                                && x.Result.LongestRouteBonus == topActive.Result.LongestRouteBonus);
+
+                        bool isTopDraw = tiedFirstCount >= 2;
+
+                        foreach (var (playerId, r) in rawResults)
+                        {
+                            if (!sessionLookup.TryGetValue(playerId, out var sess) || sess.DbAccountId is not Guid accId)
+                                continue;
+
+                            bool isLeft = sess.State == ConnState.LeftMatch;
+                            bool isTiedWinner = !isLeft && isTopDraw && topActive.Result != null
+                                && r.Total == topActive.Result.Total
+                                && r.CompletedTickets == topActive.Result.CompletedTickets
+                                && r.LongestRouteBonus == topActive.Result.LongestRouteBonus;
+
+                            int rankDelta = 0;
+                            int repDelta = 0;
+
+                            if (applyPenaltyOrRank)
+                            {
+                                repDelta = isLeft ? -10 : 5;
+                                if (_isRankedMatch)
+                                {
+                                    rankDelta = isLeft
+                                        ? -25
+                                        : isTiedWinner
+                                            ? 20
+                                            : (r.Place == 1 ? 50 : -25);
+                                }
+                            }
+
+                            await _sqlPersistence.SaveMatchResultAsync(
+                                _dbMatchId.Value,
+                                accId,
+                                r.Place,
+                                finalScore: r.Total,
+                                completedTickets: r.CompletedTickets,
+                                routeScore: r.RouteScore,
+                                longestRouteBonus: r.LongestRouteBonus,
+                                rankPointsChange: rankDelta,
+                                reputationChange: repDelta);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    LogError($"Lỗi lưu MatchResults khi ván kết thúc bình thường: {ex.Message}");
                 }
             }
 
@@ -880,8 +970,12 @@ public sealed class Room
             if (Status == RoomStatus.InGame && t.Seq == _turnTimerSeq && _engine != null && !_engine.IsSetupTicketsPhase)
             {
                 _engine.AdvanceTurnSkippingLeftMatch(_members);
-                ResetTurnTimerIfNeeded();
                 BroadcastPersonalizedSnapshots();
+
+                if (_engine is MatchGameEngine me && me.IsGameEnded)
+                    await TransitionToEndedAsync(byForfeit: false);
+                else
+                    ResetTurnTimerIfNeeded();
             }
             return;
         }

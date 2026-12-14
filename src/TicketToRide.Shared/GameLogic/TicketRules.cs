@@ -1,6 +1,4 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Text;
+﻿using TicketToRide.Shared.Enums;
 using TicketToRide.Shared.Models;
 
 namespace TicketToRide.Shared.GameLogic;
@@ -16,6 +14,7 @@ public static class TicketRules
         if (gs.IsGameEnded()) return ActionResult.Fail("GAME_ENDED", "Ván chơi đã kết thúc");
         var player = gs.Players.FirstOrDefault(p => p.MatchPlayerId == playerId);
         if (player == null) return ActionResult.Fail("NOT_IN_MATCH", "Không phải người chơi trong ván");
+        if (player.PlayerStatus == PlayerStatus.Left) return ActionResult.Fail("PLAYER_LEFT", "Người chơi đã rời khỏi ván");
         if (gs.IsSetupPhase) return ActionResult.Fail("SETUP_NOT_DONE", "Chờ mọi người chọn vé nhiệm vụ ban đầu");
         if (gs.CurrentPlayerId != playerId) return ActionResult.Fail("NOT_YOUR_TURN", "Chưa tới lượt của bạn");
         if (player.PendingTickets.Count > 0) return ActionResult.Fail("TICKETS_PENDING", "Cần chọn vé nhiệm vụ trước");
@@ -38,11 +37,13 @@ public static class TicketRules
     /// <summary>Chọn vé giữ lại trong số vé đang chờ. Chọn lần đầu (đầu ván) không tốn lượt; chọn khi rút vé giữa ván thì hết lượt.</summary>
     public static ActionResult KeepTickets(GameState gs, Guid playerId, IReadOnlyList<string> keepCodes)
     {
+        if (gs.IsGameEnded()) return ActionResult.Fail("GAME_ENDED", "Ván chơi đã kết thúc");
         var player = gs.Players.FirstOrDefault(p => p.MatchPlayerId == playerId);
         if (player == null) return ActionResult.Fail("NOT_IN_MATCH", "Không phải người chơi trong ván");
+        if (player.PlayerStatus == PlayerStatus.Left) return ActionResult.Fail("PLAYER_LEFT", "Người chơi đã rời khỏi ván");
         if (player.PendingTickets.Count == 0) return ActionResult.Fail("NO_PENDING_TICKETS", "Không có vé nào đang chờ chọn");
 
-        bool initial = gs.IsSetupPhase || player.DestinationTickets.Count == 0;
+        bool initial = gs.IsSetupPhase;
         if (!initial && gs.CurrentPlayerId != playerId) return ActionResult.Fail("NOT_YOUR_TURN", "Chưa tới lượt của bạn");
 
         var keepSet = keepCodes.ToHashSet();
@@ -58,13 +59,14 @@ public static class TicketRules
         }
         player.PendingTickets.Clear();
 
-        if (gs.IsSetupPhase && gs.Players.All(p => p.PendingTickets.Count == 0))
+        if (gs.IsSetupPhase && gs.Players
+             .Where(p => p.PlayerStatus != PlayerStatus.Left)
+             .All(p => p.PendingTickets.Count == 0))
             gs.IsSetupPhase = false;
 
+        if (!initial) gs.EndTurn();
         gs.IncrementStateVersion();
-        if (initial) return new ActionResult(true);
-        gs.EndTurn();
-        return new ActionResult(true, TurnEnded: true);
+        return new ActionResult(true, TurnEnded: !initial);
     }
 }
 
@@ -100,23 +102,34 @@ public static class Scoring
     {
         var edges = gs.Routes.Where(r => r.OwnerMatchPlayerId == playerId).ToList();
         if (edges.Count == 0) return 0;
+
+        var adj = new Dictionary<string, List<(string Next, int EdgeIdx, int Length)>>();
+        for (int i = 0; i < edges.Count; i++)
+        {
+            var e = edges[i];
+            if (!adj.TryGetValue(e.CityACode, out var la)) adj[e.CityACode] = la = new();
+            la.Add((e.CityBCode, i, e.RouteLength));
+            if (!adj.TryGetValue(e.CityBCode, out var lb)) adj[e.CityBCode] = lb = new();
+            lb.Add((e.CityACode, i, e.RouteLength));
+        }
+
         var used = new bool[edges.Count];
         int best = 0;
+
         void Dfs(string city, int len)
         {
-            best = Math.Max(best, len);
-            for (int i = 0; i < edges.Count; i++)
+            if (len > best) best = len;
+            if (!adj.TryGetValue(city, out var nexts)) return;
+            foreach (var (next, idx, edgeLen) in nexts)
             {
-                if (used[i]) continue;
-                var e = edges[i];
-                string? next = e.CityACode == city ? e.CityBCode : e.CityBCode == city ? e.CityACode : null;
-                if (next == null) continue;
-                used[i] = true;
-                Dfs(next, len + e.RouteLength);
-                used[i] = false;
+                if (used[idx]) continue;
+                used[idx] = true;
+                Dfs(next, len + edgeLen);
+                used[idx] = false;
             }
         }
-        foreach (var c in edges.SelectMany(e => new[] { e.CityACode, e.CityBCode }).Distinct()) Dfs(c, 0);
+
+        foreach (var city in adj.Keys) Dfs(city, 0);
         return best;
     }
 
@@ -127,19 +140,52 @@ public static class Scoring
         var rows = new List<PlayerResult>();
         foreach (var p in gs.Players)
         {
-            var done = p.DestinationTickets.Where(t => IsConnected(gs, p, t.CityACode, t.CityBCode)).ToList();
-            int bonus = done.Sum(t => t.Points);
-            int penalty = p.DestinationTickets.Except(done).Sum(t => t.Points);
+            int bonus = 0, penalty = 0, completed = 0, failed = 0;
+            foreach (var t in p.DestinationTickets)
+            {
+                if (IsConnected(gs, p, t.CityACode, t.CityBCode))
+                {
+                    bonus += t.Points;
+                    completed++;
+                }
+                else
+                {
+                    penalty += t.Points;
+                    failed++;
+                }
+            }
+
             int lb = maxLen > 0 && longest[p.MatchPlayerId] == maxLen ? 10 : 0;
-            rows.Add(new PlayerResult(p.MatchPlayerId, p.RouteScore, bonus, penalty, longest[p.MatchPlayerId], lb,
-                done.Count, p.DestinationTickets.Count - done.Count, p.RouteScore + bonus - penalty + lb, 0));
+            rows.Add(new PlayerResult(
+                p.MatchPlayerId,
+                p.RouteScore,
+                bonus,
+                penalty,
+                longest[p.MatchPlayerId],
+                lb,
+                completed,
+                failed,
+                p.RouteScore + bonus - penalty + lb,
+                0));
         }
-        rows = rows.OrderByDescending(r => r.Total).ThenByDescending(r => r.CompletedTickets).ToList();
+
+        // Luật phân hạng chuẩn Ticket to Ride: Tổng điểm -> Số vé hoàn thành -> Thưởng tuyến dài nhất
+        rows = rows
+            .OrderByDescending(r => r.Total)
+            .ThenByDescending(r => r.CompletedTickets)
+            .ThenByDescending(r => r.LongestRouteBonus)
+            .ToList();
+
         for (int i = 0; i < rows.Count; i++)
         {
             int place = i + 1;
-            if (i > 0 && rows[i].Total == rows[i - 1].Total && rows[i].CompletedTickets == rows[i - 1].CompletedTickets)
+            if (i > 0
+                && rows[i].Total == rows[i - 1].Total
+                && rows[i].CompletedTickets == rows[i - 1].CompletedTickets
+                && rows[i].LongestRouteBonus == rows[i - 1].LongestRouteBonus)
+            {
                 place = rows[i - 1].Place;
+            }
             rows[i] = rows[i] with { Place = place };
         }
         return rows;
