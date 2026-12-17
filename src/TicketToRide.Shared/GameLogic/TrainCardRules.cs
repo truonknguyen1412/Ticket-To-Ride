@@ -1,6 +1,6 @@
 ﻿using TicketToRide.Shared.Enums;
 using TicketToRide.Shared.Models;
-
+using TicketToRide.Shared.Net;
 namespace TicketToRide.Shared.GameLogic;
 
 /// <summary>Kết quả của một hành động trong ván (dùng chung cho các luật ở các bước sau).</summary>
@@ -19,11 +19,11 @@ public static class TrainCardRules
         var err = CheckCanDraw(gs, playerId, out var player);
         if (err != null) return err;
         if (index < 0 || index >= gs.FaceUpCards.Count)
-            return ActionResult.Fail("INVALID_CARD", "Thẻ mở không tồn tại");
+            return ActionResult.Fail(ErrorCodes.InvalidCard, "Thẻ mở không tồn tại");
 
         var card = gs.FaceUpCards[index];
         if (card.IsLocomotive && gs.CardsDrawnThisTurn > 0)
-            return ActionResult.Fail("LOCOMOTIVE_NOT_ALLOWED", "Không được lấy đầu máy mở ở lần rút thứ hai");
+            return ActionResult.Fail(ErrorCodes.LocomotiveNotAllowed, "Không được lấy đầu máy mở ở lần rút thứ hai");
 
         player!.AddTrainCard(card);
         gs.CardsDrawnThisTurn++;
@@ -44,7 +44,7 @@ public static class TrainCardRules
         if (err != null) return err;
 
         var card = DrawFromPile(gs, rng);
-        if (card == null) return ActionResult.Fail("NO_CARDS", "Không còn thẻ tàu để rút");
+        if (card == null) return ActionResult.Fail(ErrorCodes.NoCards, "Không còn thẻ tàu để rút");
 
         player!.AddTrainCard(card);
         gs.CardsDrawnThisTurn++;
@@ -104,13 +104,13 @@ public static class TrainCardRules
     static ActionResult? CheckCanDraw(GameState gs, Guid playerId, out Player? player)
     {
         player = gs.Players.FirstOrDefault(p => p.MatchPlayerId == playerId);
-        if (gs.IsGameEnded()) return ActionResult.Fail("GAME_ENDED", "Ván chơi đã kết thúc");
-        if (player == null) return ActionResult.Fail("NOT_IN_MATCH", "Không phải người chơi trong ván");
-        if (player.PlayerStatus == PlayerStatus.Left) return ActionResult.Fail("PLAYER_LEFT", "Người chơi đã rời khỏi ván");
-        if (gs.IsSetupPhase) return ActionResult.Fail("SETUP_NOT_DONE", "Chờ mọi người chọn vé nhiệm vụ ban đầu");
-        if (gs.CurrentPlayerId != playerId) return ActionResult.Fail("NOT_YOUR_TURN", "Chưa tới lượt của bạn");
-        if (player.PendingTickets.Count > 0) return ActionResult.Fail("TICKETS_PENDING", "Cần chọn vé nhiệm vụ trước");
-        if (gs.CardsDrawnThisTurn >= 2) return ActionResult.Fail("TURN_LIMIT_REACHED", "Bạn đã rút đủ thẻ trong lượt này");
+        if (gs.IsGameEnded()) return ActionResult.Fail( ErrorCodes.GameEnded, "Ván chơi đã kết thúc");
+        if (player == null) return ActionResult.Fail(ErrorCodes.NotInMatch, "Không phải người chơi trong ván");
+        if (player.PlayerStatus == PlayerStatus.Left) return ActionResult.Fail(ErrorCodes.PlayerLeft, "Người chơi đã rời khỏi ván");
+        if (gs.IsSetupPhase) return ActionResult.Fail(ErrorCodes.SetupNotDone, "Chờ mọi người chọn vé nhiệm vụ ban đầu");
+        if (gs.CurrentPlayerId != playerId) return ActionResult.Fail(ErrorCodes.NotYourTurn, "Chưa tới lượt của bạn");
+        if (player.PendingTickets.Count > 0) return ActionResult.Fail(ErrorCodes.TicketsPending, "Cần chọn vé nhiệm vụ trước");
+        if (gs.CardsDrawnThisTurn >= 2) return ActionResult.Fail(ErrorCodes.TurnLimitReached, "Bạn đã rút đủ thẻ trong lượt này");
         return null;
     }
 

@@ -467,7 +467,7 @@ public sealed class Room
         var m = Find(s.PlayerId);
         if (m == null) { SendError(s, msg, ErrorCodes.NotInRoom, "Bạn không ở trong phòng"); return; }
         if (Status != RoomStatus.InGame) { SendError(s, msg, ErrorCodes.UnknownType, $"Phòng không xử lý thông điệp {msg.Type}"); return; }
-        if (s.State != ConnState.Connected) { SendError(s, msg, "INVALID_STATE", "Trạng thái kết nối hiện tại không thể thực hiện hành động"); return; }
+        if (s.State != ConnState.Connected) { SendError(s, msg, ErrorCodes.InvalidState, "Trạng thái kết nối hiện tại không thể thực hiện hành động"); return; }
         if (_engine == null) { SendError(s, msg, ErrorCodes.InternalError, "GameEngine chưa được gắn vào phòng"); return; }
 
         var (ok, errCode, errText, stateDelta, gameEnded) = _engine.ApplyAction(s.PlayerId, msg, _members);
@@ -922,23 +922,21 @@ public sealed class Room
         object? endedPayload;
         if (byForfeit)
         {
-            var forfeitResults = new List<object>();
+            var forfeitResults = new List<ResultRowDto>();
             int p = 1;
             foreach (var w in activeMembers)
-                forfeitResults.Add(new { place = p++, playerId = w.Session.PlayerId, name = w.Session.PlayerName, total = 10, forfeited = false });
+                forfeitResults.Add(new ResultRowDto(p++, w.Session.PlayerId, w.Session.PlayerName, 10));
             foreach (var q in _leftMatchSessions)
-                forfeitResults.Add(new { place = p++, playerId = q.PlayerId, name = q.PlayerName, total = 0, forfeited = true });
+                forfeitResults.Add(new ResultRowDto(p++, q.PlayerId, q.PlayerName, 0, Forfeited: true));
 
-            endedPayload = new
-            {
-                results = forfeitResults,
-                snapshot = _engine is MatchGameEngine me ? me.CreateSnapshotFor(null) : _engine?.CreateSnapshot()
-            };
+            endedPayload = new GameEndedPayload(
+                forfeitResults,
+                _engine is MatchGameEngine me ? me.CreateSnapshotFor(null) : _engine?.CreateSnapshot());
         }
         else
         {
             endedPayload = _engine is MatchGameEngine matchEngine
-                ? new { results = matchEngine.GetFinalResults(), snapshot = matchEngine.CreateSnapshotFor(null) }
+                                ? new GameEndedPayload(matchEngine.GetFinalResults(), matchEngine.CreateSnapshotFor(null))
                 : _engine?.CreateSnapshot();
         }
 

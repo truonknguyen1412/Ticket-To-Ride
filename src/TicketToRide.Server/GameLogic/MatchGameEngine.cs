@@ -118,7 +118,7 @@ public sealed class MatchGameEngine : IGameEngine
                 return (false, ErrorCodes.InternalError, "Không khởi tạo được trạng thái ván đấu", null, false);
 
             if (!_sessionToMatchPlayer.TryGetValue(playerId, out var matchPlayerId))
-                return (false, "NOT_IN_MATCH", "Bạn không nằm trong danh sách người chơi của ván", null, false);
+                return (false, ErrorCodes.NotInMatch, "Bạn không nằm trong danh sách người chơi của ván", null, false);
 
             ActionResult res;
             switch (msg.Type)
@@ -161,24 +161,16 @@ public sealed class MatchGameEngine : IGameEngine
                 return (false, res.ErrorCode, res.Message, null, false);
 
             bool ended = _gs.IsGameEnded();
-            var delta = new
-            {
-                stateVersion = _gs.StateVersion,
-                actorPlayerId = playerId,
-                actionType = msg.Type,
-                turnEnded = res.TurnEnded,
-                nextTurnPlayerId = CurrentTurnPlayerId,
-                isSetupPhase = _gs.IsSetupPhase,
-                isFinalRound = _gs.IsFinalRound,
-                remainingFinalTurns = _gs.RemainingFinalTurns,
-                results = ended ? BuildResults(_gs) : null
-            };
+            var delta = new StateDeltaDto(
+    _gs.StateVersion, playerId, msg.Type, res.TurnEnded,
+    CurrentTurnPlayerId, _gs.IsSetupPhase, _gs.IsFinalRound, _gs.RemainingFinalTurns,
+    ended ? BuildResults(_gs) : null);
 
             return (true, "", "", delta, ended);
         }
     }
 
-    public List<object>? GetFinalResults()
+    public List<ResultRowDto>? GetFinalResults()
     {
         lock (_sync) return (_gs == null || !_gs.IsGameEnded()) ? null : BuildResults(_gs);
     }
@@ -197,71 +189,48 @@ public sealed class MatchGameEngine : IGameEngine
         }
     }
 
-    List<object> BuildResults(GameState gs)
+    List<ResultRowDto> BuildResults(GameState gs)
     {
         var raw = GameFlow.GetResults(gs) ?? [];
-        return raw.Select(r => (object)new
-        {
-            playerId = _matchPlayerToSession.GetValueOrDefault(r.MatchPlayerId, ""),
-            name = _matchPlayerNames.GetValueOrDefault(r.MatchPlayerId, "Player"),
-            r.RouteScore,
-            r.TicketBonus,
-            r.TicketPenalty,
-            r.LongestRouteLength,
-            r.LongestRouteBonus,
-            r.CompletedTickets,
-            r.FailedTickets,
+        return raw.Select(r => new ResultRowDto(
+            r.Place,
+            _matchPlayerToSession.GetValueOrDefault(r.MatchPlayerId, ""),
+            _matchPlayerNames.GetValueOrDefault(r.MatchPlayerId, "Player"),
             r.Total,
-            r.Place
-        }).ToList();
+            r.RouteScore, r.TicketBonus, r.TicketPenalty,
+            r.LongestRouteLength, r.LongestRouteBonus,
+            r.CompletedTickets, r.FailedTickets)).ToList();
     }
 
-    object BuildSnapshotObject(GameState gs, string? viewerPlayerId) => new
+    object BuildSnapshotObject(GameState gs, string? viewerPlayerId) => new GameSnapshotDto(
+    gs.MatchId,
+    gs.StateVersion,
+    gs.TurnNumber,
+    _matchPlayerToSession.GetValueOrDefault(gs.CurrentPlayerId, ""),
+    gs.IsSetupPhase,
+    gs.IsFinalRound,
+    gs.RemainingFinalTurns,
+    gs.CardsDrawnThisTurn,
+    gs.TrainCardDeck.Count,
+    gs.TrainCardDiscardPile.Count,
+    gs.DestinationTicketDeck.Count,
+    gs.FaceUpCards,
+    gs.Routes.Select(r => new RouteDto(
+        r.RouteCode, r.CityACode, r.CityBCode, r.ParallelIndex, r.RouteLength, r.ColorCode,
+        r.OwnerMatchPlayerId.HasValue
+            ? _matchPlayerToSession.GetValueOrDefault(r.OwnerMatchPlayerId.Value)
+            : null)).ToList(),
+    gs.Players.Select(p =>
     {
-        matchId = gs.MatchId,
-        stateVersion = gs.StateVersion,
-        turnNumber = gs.TurnNumber,
-        currentTurnPlayerId = _matchPlayerToSession.GetValueOrDefault(gs.CurrentPlayerId, ""),
-        isSetupPhase = gs.IsSetupPhase,
-        isFinalRound = gs.IsFinalRound,
-        remainingFinalTurns = gs.RemainingFinalTurns,
-        cardsDrawnThisTurn = gs.CardsDrawnThisTurn,
-        trainDeckCount = gs.TrainCardDeck.Count,
-        trainDiscardCount = gs.TrainCardDiscardPile.Count,
-        ticketDeckCount = gs.DestinationTicketDeck.Count,
-        faceUpCards = gs.FaceUpCards,
-        routes = gs.Routes.Select(r => new
-        {
-            r.RouteCode,
-            r.CityACode,
-            r.CityBCode,
-            r.ParallelIndex,
-            r.RouteLength,
-            r.ColorCode,
-            ownerPlayerId = r.OwnerMatchPlayerId.HasValue
-                ? _matchPlayerToSession.GetValueOrDefault(r.OwnerMatchPlayerId.Value)
-                : null
-        }),
-        players = gs.Players.Select(p =>
-        {
-            var sid = _matchPlayerToSession.GetValueOrDefault(p.MatchPlayerId, "");
-            bool revealSecrets = viewerPlayerId == null || viewerPlayerId == sid;
-            return new
-            {
-                playerId = sid,
-                matchPlayerId = p.MatchPlayerId,
-                name = _matchPlayerNames.GetValueOrDefault(p.MatchPlayerId, "Player"),
-                p.TrainColor,
-                p.RouteScore,
-                p.RemainingTrains,
-                status = p.PlayerStatus.ToString(),
-                handCount = p.HandCards.Count,
-                ticketCount = p.DestinationTickets.Count,
-                pendingTicketCount = p.PendingTickets.Count,
-                handCards = revealSecrets ? p.HandCards : [],
-                destinationTickets = revealSecrets ? p.DestinationTickets : [],
-                pendingTickets = revealSecrets ? p.PendingTickets : []
-            };
-        })
-    };
+        var sid = _matchPlayerToSession.GetValueOrDefault(p.MatchPlayerId, "");
+        bool revealSecrets = viewerPlayerId == null || viewerPlayerId == sid;
+        return new PlayerSnapshotDto(
+            sid, p.MatchPlayerId,
+            _matchPlayerNames.GetValueOrDefault(p.MatchPlayerId, "Player"),
+            p.TrainColor, p.RouteScore, p.RemainingTrains, p.PlayerStatus.ToString(),
+            p.HandCards.Count, p.DestinationTickets.Count, p.PendingTickets.Count,
+            revealSecrets ? p.HandCards : [],
+            revealSecrets ? p.DestinationTickets : [],
+            revealSecrets ? p.PendingTickets : []);
+    }).ToList());
 }

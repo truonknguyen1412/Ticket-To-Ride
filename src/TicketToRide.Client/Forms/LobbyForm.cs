@@ -1303,10 +1303,11 @@ public partial class LobbyForm : Form
         if (_client == null || !string.IsNullOrEmpty(_currentRoomCode) || _isSearchingMatch) return;
 
         IWin32Window owner = _friendsForm != null && !_friendsForm.IsDisposed ? _friendsForm : this;
-        var ask = MessageBox.Show(owner,
-            $"{inv.FromName} mời bạn vào phòng {inv.RoomCode}.\nBạn có muốn tham gia không?",
-            "Lời mời vào phòng", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
-        if (ask != DialogResult.Yes) return;
+        bool accepted = GameDialogs.Confirm(owner,
+    "Lời mời vào phòng",
+    $"{inv.FromName} mời bạn vào phòng {inv.RoomCode}.\nBạn có muốn tham gia không?",
+    "Tham gia", "Từ chối");
+        if (!accepted) return;
         if (!string.IsNullOrEmpty(_currentRoomCode)) return;   // trong lúc chờ trả lời đã vào phòng khác
 
         try
