@@ -32,6 +32,7 @@ switch (args[0])
     case "auth": await AuthScenario(args); break;
     case "rooms": await RoomsScenario(args); break;
     case "multiroom": await MultiRoomScenario(args); break;
+    case "match": await MatchScenario(args); break;
     case "map": MapScenario(args); break;
     default: Usage(); return;
 }
@@ -435,7 +436,124 @@ async Task MultiRoomScenario(string[] a)
 }
 
 // ======================================================================= kiểm thử bản đồ & logic
+// ======================================================================= một ván thử nghiệm qua server
 
+async Task MatchScenario(string[] a)
+{
+    var host = a.Length > 1 ? a[1] : "127.0.0.1";
+    var port = a.Length > 2 ? int.Parse(a[2]) : 5000;
+
+    Section("MỘT VÁN THỬ NGHIỆM QUA SERVER (2 CLIENT TỐI THIỂU)");
+
+    var p1 = new GameClient();
+    var p2 = new GameClient();
+    JsonElement? snap1 = null, snap2 = null;
+    JsonElement? ended1 = null, ended2 = null;
+    bool gotEnded1 = false, gotEnded2 = false;
+
+    p1.GameSnapshotUpdated += s => snap1 = s.Clone();
+    p2.GameSnapshotUpdated += s => snap2 = s.Clone();
+    p1.GameEnded += p => { ended1 = p; gotEnded1 = true; };
+    p2.GameEnded += p => { ended2 = p; gotEnded2 = true; };
+
+    async Task LeaveQuietly(GameClient c)
+    {
+        try { await c.LeaveRoomAsync(); } catch { }
+        try { await c.DisconnectAsync(); } catch { }
+    }
+
+    static List<string> FirstPendingTicket(JsonElement snap, string? myId)
+    {
+        var list = new List<string>();
+        if (myId == null || !snap.TryGetProperty("players", out var players) || players.ValueKind != JsonValueKind.Array)
+            return list;
+        foreach (var p in players.EnumerateArray())
+        {
+            if (p.TryGetProperty("playerId", out var idEl) && idEl.GetString() == myId
+                && p.TryGetProperty("pendingTickets", out var arr) && arr.ValueKind == JsonValueKind.Array && arr.GetArrayLength() > 0
+                && arr[0].TryGetProperty("ticketCode", out var codeEl) && codeEl.GetString() is string tc)
+            {
+                list.Add(tc);
+                break;
+            }
+        }
+        return list;
+    }
+
+    try
+    {
+        await p1.ConnectAsync(host, port, "Match_Chu");
+        await p2.ConnectAsync(host, port, "Match_Khach");
+        var code = await p1.CreateRoomAsync();
+        await p2.JoinRoomAsync(code);
+        await p2.SetReadyAsync(true);
+        await p1.StartGameAsync();
+        await Task.Delay(400);
+
+        bool started = snap1.HasValue && snap2.HasValue;
+        Console.WriteLine(started
+            ? $"  [DUNG] Phòng {code} bắt đầu ván, cả 2 client nhận GameSnapshot."
+            : "  [SAI]  Thiếu GameSnapshot khởi tạo.");
+        if (!started) { failed++; return; }
+
+        // 1. Chọn vé ban đầu (mỗi người giữ 1 vé)
+        foreach (var (name, c, s) in new[] { ("P1", p1, snap1!.Value), ("P2", p2, snap2!.Value) })
+        {
+            var tickets = FirstPendingTicket(s, c.PlayerId);
+            if (tickets.Count == 0)
+            {
+                Console.WriteLine($"  [SAI]  {name} không có vé chờ trong snapshot (playerId={c.PlayerId}).");
+                failed++;
+                return;
+            }
+            await c.KeepTicketsAsync(tickets);
+        }
+        await Task.Delay(300);
+        Console.WriteLine("  [DUNG] Cả 2 người chọn vé nhiệm vụ ban đầu.");
+
+        // 2. Hành động sai lượt phải bị server từ chối
+        var cur = snap1!.Value.GetProperty("currentTurnPlayerId").GetString();
+        var actor = cur == p1.PlayerId ? p1 : p2;
+        var other = ReferenceEquals(actor, p1) ? p2 : p1;
+        await Expect("người KHÔNG có lượt rút bài", "NOT_YOUR_TURN", () => other.DrawDeckCardAsync());
+
+        // 3. Người có lượt rút 2 lá từ chồng bài úp
+        long before = actor.CurrentStateVersion;
+        await actor.DrawDeckCardAsync();
+        await actor.DrawDeckCardAsync();
+        await Task.Delay(300);
+        bool advanced = actor.CurrentStateVersion > before && other.CurrentStateVersion == actor.CurrentStateVersion;
+        Console.WriteLine(advanced
+            ? $"  [DUNG] Rút 2 lá hợp lệ, stateVersion tăng {before} -> {actor.CurrentStateVersion}, hai client đồng bộ."
+            : $"  [SAI]  stateVersion lệch (actor={actor.CurrentStateVersion}, other={other.CurrentStateVersion}, trước={before}).");
+        if (!advanced) failed++;
+
+        // 4. Sau khi rút đủ 2 lá thì hết lượt: người vừa rút không được rút tiếp
+        await Expect("rút thêm khi đã hết lượt", "NOT_YOUR_TURN", () => actor.DrawDeckCardAsync());
+
+        // 5. Một người rời giữa ván -> người còn lại thắng do đối thủ bỏ cuộc
+        await other.LeaveRoomAsync();
+        for (int i = 0; i < 20 && !gotEnded1 && !gotEnded2; i++) await Task.Delay(100);
+        var winnerSide = ReferenceEquals(actor, p1) ? ended1 : ended2;
+        bool gotResults = (ReferenceEquals(actor, p1) ? gotEnded1 : gotEnded2) && winnerSide.HasValue
+            && winnerSide.Value.ValueKind == JsonValueKind.Object
+            && winnerSide.Value.TryGetProperty("results", out var rs) && rs.ValueKind == JsonValueKind.Array && rs.GetArrayLength() >= 2;
+        Console.WriteLine(gotResults
+            ? "  [DUNG] Người ở lại nhận GAME_ENDED kèm bảng kết quả (đối thủ rời trận = bỏ cuộc)."
+            : "  [SAI]  Không nhận được GAME_ENDED có bảng kết quả sau khi đối thủ rời.");
+        if (!gotResults) failed++;
+    }
+    finally
+    {
+        await LeaveQuietly(p1);
+        await LeaveQuietly(p2);
+    }
+
+    Console.WriteLine();
+    Console.WriteLine(failed == 0
+        ? "KẾT QUẢ VÁN THỬ NGHIỆM: TẤT CẢ CA ĐẠT 100%"
+        : $"KẾT QUẢ VÁN THỬ NGHIỆM: {failed} ca SAI");
+}
 void MapScenario(string[] a)
 {
     var m = MapData.Load(a.Length > 1 ? a[1] : null);
@@ -850,5 +968,6 @@ void Usage()
     Console.WriteLine("  auth      <host> <port> <firebaseApiKey> <email> <password> [username]");
     Console.WriteLine("  rooms     [host] [port]  (server phải chạy với --dev)");
     Console.WriteLine("  multiroom [host] [port]  (kiểm thử 2 phòng / 4 client chạy song song, server chạy với --dev)");
+    Console.WriteLine("  match     [host] [port]  (1 ván 2 người qua server: kiểm tra lượt, rút bài, bỏ cuộc; server chạy với --dev)");
     Console.WriteLine("  map       [đường_dẫn_map.json]");
 }

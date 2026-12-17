@@ -19,7 +19,8 @@ public sealed partial class GameForm : Form
     GameState? _offlineState;
     Guid _offlineHumanId;
     readonly Random _rng = new();
-    JsonElement? _onlineSnapshot;
+    GameSnapshotDto? _onlineSnapshot;
+    bool _actionInFlight;
 
     string? _selectedRouteCode;
     readonly HashSet<Guid> _selectedCardIds = new();
@@ -455,13 +456,10 @@ public sealed partial class GameForm : Form
             {
                 if (_offlineState != null && !_offlineState.IsGameEnded())
                 {
-                    var res = MessageBox.Show(
-                        this,
-                        "Bạn có chắc muốn thoát ván đấu offline này và quay về sảnh?",
-                        "Xác nhận thoát trận",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Question);
-                    if (res != DialogResult.Yes)
+                    bool leaveOffline = GameDialogs.Confirm(this, "Thoát ván offline",
+    "Bạn có chắc muốn thoát ván đấu offline này và quay về sảnh?",
+    "Thoát về sảnh", "Ở lại bàn cờ", danger: true);
+                    if (!leaveOffline)
                     {
                         e.Cancel = true;
                         return;
@@ -470,16 +468,12 @@ public sealed partial class GameForm : Form
             }
             else
             {
-                var choice = MessageBox.Show(
-                    this,
-                    "Trận đấu trực tuyến vẫn đang diễn ra!\n\n" +
-                    "• Chọn [Yes] để THOÁT ỨNG DỤNG tạm thời (giữ chỗ 60 giây để tự động nối lại trận khi mở lại app).\n" +
-                    "• Chọn [No] để RỜI TRẬN HẲN (chấp nhận xử thua và quay về sảnh).\n" +
-                    "• Chọn [Cancel] để ở lại bàn cờ.",
-                    "Đang trong trận đấu",
-                    MessageBoxButtons.YesNoCancel,
-                    MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button3);
+                var choice = GameDialogs.Choose(this, "Đang trong trận đấu",
+    "Trận đấu trực tuyến vẫn đang diễn ra!\n\n" +
+    "• Thoát tạm thời: thoát ứng dụng nhưng giữ chỗ 60 giây, tự nối lại trận khi mở lại app.\n" +
+    "• Rời trận hẳn: chấp nhận xử thua và quay về sảnh.\n" +
+    "• Ở lại bàn cờ: tiếp tục chơi.",
+    "Thoát tạm thời", "Rời trận hẳn", "Ở lại bàn cờ");
 
                 if (choice == DialogResult.Cancel)
                 {
@@ -677,7 +671,7 @@ public sealed partial class GameForm : Form
             PromptSelectTickets(chooser.PendingTickets, isInitial: gs.IsSetupPhase, codes =>
             {
                 var res = TicketRules.KeepTickets(gs, chooser.MatchPlayerId, codes);
-                if (!res.Ok) MessageBox.Show(res.Message, "Lỗi chọn vé");
+                if (!res.Ok) GameDialogs.Alert(this, "Lỗi chọn vé", res.Message);
                 RefreshOfflineUi();
             });
             return;
@@ -688,14 +682,14 @@ public sealed partial class GameForm : Form
             _endedDialogShowing = true;
             _turnCountdownTimer.Stop();
             var results = GameFlow.GetResults(gs) ?? [];
-            var lines = results.Select(r =>
+            ShowResults(results.Select(r =>
             {
                 int pIdx = gs.Players.FindIndex(x => x.MatchPlayerId == r.MatchPlayerId);
                 string name = pIdx >= 0 ? GetOfflinePlayerName(pIdx) : "Người chơi";
-                return $"Hạng {r.Place}: {name} — Tổng {r.Total}đ (Tuyến {r.RouteScore}, Vé +{r.TicketBonus}/-{r.TicketPenalty}, Dài nhất +{r.LongestRouteBonus})";
-            });
-            MessageBox.Show(string.Join(Environment.NewLine, lines), "Kết quả trận đấu Offline");
-            return;
+                return new GameDialogs.ResultRow(
+                    r.Place, name, r.Total, r.RouteScore, r.TicketBonus, r.TicketPenalty,
+                    r.LongestRouteBonus, false, r.MatchPlayerId == _offlineHumanId);
+            }).ToList(), "Ván chơi offline đã kết thúc.");
         }
 
         if (_isBotMode && !gs.IsSetupPhase && !gs.IsGameEnded() && curIdx > 0)
@@ -794,12 +788,14 @@ public sealed partial class GameForm : Form
             return;
         }
 
-        _onlineSnapshot = snap.Clone();
+        var dto = snap.Deserialize<GameSnapshotDto>(Json.Options);
+        if (dto == null || dto.Players == null) return;
+        _onlineSnapshot = dto;
         string myId = _client?.PlayerId ?? "";
-        string curTurnId = snap.TryGetProperty("currentTurnPlayerId", out var ct) ? ct.GetString() ?? "" : "";
-        bool isSetup = snap.TryGetProperty("isSetupPhase", out var sp) && sp.GetBoolean();
-        int turnNum = snap.TryGetProperty("turnNumber", out var tn) ? tn.GetInt32() : 1;
-        int drawn = snap.TryGetProperty("cardsDrawnThisTurn", out var cd) ? cd.GetInt32() : 0;
+        string curTurnId = dto.CurrentTurnPlayerId ?? "";
+        bool isSetup = dto.IsSetupPhase;
+        int turnNum = dto.TurnNumber;
+        int drawn = dto.CardsDrawnThisTurn;
 
         bool myTurn = !isSetup && curTurnId == myId;
         _lblTurnInfo.Text = isSetup
@@ -819,35 +815,22 @@ public sealed partial class GameForm : Form
         List<DestinationTicket> myTickets = [];
         List<DestinationTicket> myPending = [];
 
-        if (snap.TryGetProperty("players", out var playersEl) && playersEl.ValueKind == JsonValueKind.Array)
+        foreach (var p in dto.Players)
         {
-            foreach (var p in playersEl.EnumerateArray())
-            {
-                string pid = p.GetProperty("playerId").GetString() ?? "";
-                string name = p.GetProperty("name").GetString() ?? "Player";
-                string color = p.GetProperty("trainColor").GetString() ?? "";
-                int score = p.GetProperty("routeScore").GetInt32();
-                int trains = p.GetProperty("remainingTrains").GetInt32();
-                int handCnt = p.GetProperty("handCount").GetInt32();
-                _playersList.Items.Add(new PlayerRow(name, color, score, trains, handCnt, pid == curTurnId));
+            _playersList.Items.Add(new PlayerRow(
+                p.Name, p.TrainColor, p.RouteScore, p.RemainingTrains, p.HandCount, p.PlayerId == curTurnId));
 
-                if (pid == myId)
-                {
-                    if (p.TryGetProperty("handCards", out var hc))
-                        myHand = hc.Deserialize<List<TrainCard>>(Json.Options) ?? [];
-                    if (p.TryGetProperty("destinationTickets", out var dt))
-                        myTickets = dt.Deserialize<List<DestinationTicket>>(Json.Options) ?? [];
-                    if (p.TryGetProperty("pendingTickets", out var pt))
-                        myPending = pt.Deserialize<List<DestinationTicket>>(Json.Options) ?? [];
-                }
+            if (p.PlayerId == myId)
+            {
+                myHand = p.HandCards ?? [];
+                myTickets = p.DestinationTickets ?? [];
+                myPending = p.PendingTickets ?? [];
             }
         }
 
         _ticketStack.SetTickets(myTickets.Select(t => MakeTicketItem(t, false)));
 
-        var faceUp = snap.TryGetProperty("faceUpCards", out var fu)
-            ? fu.Deserialize<List<TrainCard>>(Json.Options) ?? []
-            : [];
+        var faceUp = dto.FaceUpCards ?? [];
 
         RenderFaceUpCards(faceUp, myTurn);
         RenderHandCards(myHand);
@@ -858,13 +841,14 @@ public sealed partial class GameForm : Form
             PromptSelectTickets(myPending, isInitial: isSetup, async codes =>
             {
                 try { await _client.KeepTicketsAsync(codes); }
-                catch (Exception ex) { MessageBox.Show(ex.Message, "Lỗi chọn vé"); }
+                catch (Exception ex) { GameDialogs.Alert(this, "Lỗi chọn vé", ex.Message); }
             });
         }
     }
 
     void OnOnlineGameEnded(JsonElement? payload)
     {
+        if (_voluntaryLeftMatch) return;
         if (_endedDialogShowing || IsDisposed) return;
         if (InvokeRequired)
         {
@@ -876,19 +860,26 @@ public sealed partial class GameForm : Form
         _endedDialogShowing = true;
         _turnCountdownTimer.Stop();
         string summary = "Trận đấu đã kết thúc! Hệ thống đã lưu điểm vào hồ sơ.";
-        if (payload is JsonElement el && el.ValueKind == JsonValueKind.Object &&
-            el.TryGetProperty("results", out var resEl) && resEl.ValueKind == JsonValueKind.Array)
+        GameEndedPayload? ended = null;
+        try
         {
-            var lines = resEl.EnumerateArray().Select(r =>
-                $"Hạng {r.GetProperty("place").GetInt32()}: {r.GetProperty("name").GetString()} — {r.GetProperty("total").GetInt32()}đ");
-            summary = string.Join(Environment.NewLine, lines);
+            if (payload is JsonElement el && el.ValueKind == JsonValueKind.Object)
+                ended = el.Deserialize<GameEndedPayload>(Json.Options);
         }
-        MessageBox.Show(summary, "Kết quả trận đấu");
-        Close();
+        catch (JsonException) { }
+
+        string myId = _client?.PlayerId ?? "";
+        var viewRows = (ended?.Results ?? new List<ResultRowDto>())
+            .Select(r => new GameDialogs.ResultRow(
+                r.Place, r.Name, r.Total, r.RouteScore, r.TicketBonus, r.TicketPenalty,
+                r.LongestRouteBonus, r.Forfeited, r.PlayerId == myId))
+            .ToList();
+        ShowResults(viewRows, summary);
     }
 
     void OnOnlineDisconnected(string reason)
     {
+        if (_voluntaryLeftMatch) return;
         if (IsDisposed) return;
         if (InvokeRequired)
         {
@@ -898,8 +889,22 @@ public sealed partial class GameForm : Form
 
         _disconnectedClosing = true;
         _turnCountdownTimer.Stop();
-        MessageBox.Show($"Mất kết nối tới Server: {reason}", "Mất kết nối");
+        GameDialogs.Alert(this, "Mất kết nối", $"Mất kết nối tới Server: {reason}");
         Close();
+    }
+    /// <summary>Phủ màn hình tổng kết lên toàn bộ cửa sổ (không dùng hộp thoại nhỏ).</summary>
+    void ShowResults(List<GameDialogs.ResultRow> rows, string subtitle)
+    {
+        _turnCountdownTimer.Stop();
+        _glowTimer.Stop();
+        var view = new GameDialogs.ResultsView(rows, subtitle, Close)
+        {
+            Bounds = ClientRectangle,
+            Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
+        };
+        Controls.Add(view);
+        view.BringToFront();
+        view.Focus();
     }
     // =========================================================================
     // THẺ NGƯỜI CHƠI (avatar + điểm + toa + bài)
@@ -1033,7 +1038,17 @@ public sealed partial class GameForm : Form
     // =========================================================================
     // HÀNH ĐỘNG CỦA NGƯỜI CHƠI
     // =========================================================================
-
+    /// <summary>Gửi một lệnh online; chặn gửi lệnh mới khi lệnh trước chưa có phản hồi.</summary>
+    async Task SendOnlineActionAsync(Func<Task> send)
+    {
+        if (_actionInFlight) return;
+        _actionInFlight = true;
+        try { await send(); }
+        catch (ServerErrorException ex) { _lblStatus.Text = $"Server từ chối: {ex.Message}"; }
+        catch (TimeoutException) { _lblStatus.Text = "Server không phản hồi, hãy thử lại."; }
+        catch (Exception ex) { _lblStatus.Text = ex.Message; }
+        finally { _actionInFlight = false; }
+    }
     async Task DrawFromDeckAsync()
     {
         try
@@ -1047,7 +1062,7 @@ public sealed partial class GameForm : Form
             }
             else if (_client != null)
             {
-                await _client.DrawDeckCardAsync();
+                await SendOnlineActionAsync(() => _client.DrawDeckCardAsync());
             }
         }
         catch (Exception ex) { _lblStatus.Text = ex.Message; }
@@ -1066,7 +1081,7 @@ public sealed partial class GameForm : Form
             }
             else if (_client != null)
             {
-                await _client.DrawFaceUpCardAsync(index);
+                await SendOnlineActionAsync(() => _client.DrawFaceUpCardAsync(index));
             }
         }
         catch (Exception ex) { _lblStatus.Text = ex.Message; }
@@ -1084,7 +1099,7 @@ public sealed partial class GameForm : Form
             }
             else if (_client != null)
             {
-                await _client.DrawTicketsAsync();
+                await SendOnlineActionAsync(() => _client.DrawTicketsAsync());
             }
         }
         catch (Exception ex) { _lblStatus.Text = ex.Message; }
@@ -1117,9 +1132,14 @@ public sealed partial class GameForm : Form
             }
             else if (_client != null)
             {
-                await _client.ClaimRouteAsync(_selectedRouteCode, chosen);
-                _selectedCardIds.Clear();
-                _selectedRouteCode = null;
+                var routeCode = _selectedRouteCode;
+                await SendOnlineActionAsync(async () =>
+                {
+                    await _client.ClaimRouteAsync(routeCode, chosen);
+                    _selectedCardIds.Clear();
+                    _selectedRouteCode = null;
+                    _lblStatus.Text = "Đã chiếm tuyến.";
+                });
             }
         }
         catch (Exception ex) { _lblStatus.Text = ex.Message; }
@@ -1127,15 +1147,27 @@ public sealed partial class GameForm : Form
 
     async Task LeaveMatchAsync()
     {
-        if (MessageBox.Show("Bạn có chắc muốn rời khỏi trận đấu này?", "Xác nhận", MessageBoxButtons.YesNo) != DialogResult.Yes)
+        if (!GameDialogs.Confirm(this, "Rời trận đấu",
+            "Bạn có chắc muốn rời khỏi trận đấu này?\nRời giữa ván sẽ được tính là bỏ cuộc.",
+            "Rời trận", "Ở lại bàn cờ", danger: true))
             return;
 
         _voluntaryLeftMatch = true;
+        _btnLeave.Enabled = false;
+        _lblStatus.Text = "Đang rời trận...";
+
         if (!_isOffline && _client != null)
         {
-            try { await _client.LeaveRoomAsync(); } catch { }
+            var c = _client;
+            _ = Task.Run(async () =>
+            {
+                try { await Task.WhenAny(c.LeaveRoomAsync(), Task.Delay(3000)); } catch { }
+            });
         }
-        Close();
+
+        DialogResult = DialogResult.Cancel;
+        BeginInvoke(new Action(Close));
+        await Task.CompletedTask;
     }
 
     // =========================================================================
@@ -1310,28 +1342,13 @@ public sealed partial class GameForm : Form
             foreach (var r in _offlineState.Routes)
                 routeOwners[r.RouteCode] = r.OwnerMatchPlayerId?.ToString();
         }
-        else if (_onlineSnapshot is JsonElement snap)
+        else if (_onlineSnapshot is GameSnapshotDto snap)
         {
-            if (snap.TryGetProperty("players", out var pArr))
-            {
-                foreach (var p in pArr.EnumerateArray())
-                {
-                    string pid = p.GetProperty("playerId").GetString() ?? "";
-                    string col = p.GetProperty("trainColor").GetString() ?? "RED";
-                    playerColors[pid] = Palette.GetValueOrDefault(col, Color.DarkRed);
-                }
-            }
-            if (snap.TryGetProperty("routes", out var rArr))
-            {
-                foreach (var r in rArr.EnumerateArray())
-                {
-                    string rc = r.GetProperty("routeCode").GetString() ?? "";
-                    string? owner = r.TryGetProperty("ownerPlayerId", out var op) && op.ValueKind == JsonValueKind.String
-                        ? op.GetString()
-                        : null;
-                    routeOwners[rc] = owner;
-                }
-            }
+            foreach (var p in snap.Players ?? [])
+                playerColors[p.PlayerId] = Palette.GetValueOrDefault(p.TrainColor ?? "RED", Color.DarkRed);
+
+            foreach (var r in snap.Routes ?? [])
+                routeOwners[r.RouteCode] = r.OwnerPlayerId;
         }
 
         // 1. Vẽ các tuyến đường: mỗi toa là một khối chữ nhật, số khối = độ dài tuyến
@@ -1765,53 +1782,11 @@ public sealed partial class GameForm : Form
 
     void PromptSelectTickets(List<DestinationTicket> pending, bool isInitial, Action<List<string>> onConfirm)
     {
+        if (_voluntaryLeftMatch || IsDisposed) return;
         _ticketDialogShowing = true;
-        using var dlg = new Form
-        {
-            Text = isInitial ? "Chọn Vé nhiệm vụ ban đầu (Giữ ít nhất 1 vé)" : "Chọn Vé nhiệm vụ rút thêm (Giữ ít nhất 1 vé)",
-            Size = new Size(440, 280),
-            StartPosition = FormStartPosition.CenterParent,
-            FormBorderStyle = FormBorderStyle.FixedDialog,
-            MaximizeBox = false,
-            MinimizeBox = false
-        };
+        string CityName(string code) => _map.Cities.FirstOrDefault(c => c.CityCode == code)?.Name ?? code;
 
-        var clb = new CheckedListBox
-        {
-            Dock = DockStyle.Top,
-            Height = 175,
-            CheckOnClick = true,
-            Font = new Font("Segoe UI", 10f)
-        };
-        foreach (var t in pending)
-            clb.Items.Add($"{t.TicketCode}: {t.CityACode} ↔ {t.CityBCode} ({t.Points} điểm)", true);
-
-        var btnOk = new Button
-        {
-            Text = "Xác nhận giữ vé đã chọn",
-            Dock = DockStyle.Bottom,
-            Height = 40,
-            BackColor = Color.FromArgb(42, 132, 74),
-            ForeColor = Color.White,
-            FlatStyle = FlatStyle.Flat,
-            Cursor = Cursors.Hand
-        };
-        btnOk.Click += (_, _) =>
-        {
-            if (clb.CheckedIndices.Count == 0)
-            {
-                MessageBox.Show("Bạn phải giữ lại ít nhất 1 vé nhiệm vụ!");
-                return;
-            }
-            dlg.DialogResult = DialogResult.OK;
-            dlg.Close();
-        };
-
-        dlg.Controls.Add(clb);
-        dlg.Controls.Add(btnOk);
-        dlg.ShowDialog(this);
-
-        var chosenCodes = clb.CheckedIndices.Cast<int>().Select(i => pending[i].TicketCode).ToList();
+        var chosenCodes = GameDialogs.PickTickets(this, pending, CityName, isInitial);
         if (chosenCodes.Count == 0) chosenCodes.Add(pending[0].TicketCode);
 
         _ticketDialogShowing = false;

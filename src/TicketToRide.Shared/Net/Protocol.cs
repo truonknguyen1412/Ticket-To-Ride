@@ -120,6 +120,32 @@ public static class ErrorCodes
     public const string AlreadyFriends = "ALREADY_FRIENDS";
     public const string FriendPending = "FRIEND_PENDING";
     public const string InviteRejected = "INVITE_REJECTED";
+
+    // ---- Lỗi luật chơi (GameLogic) ----
+    public const string InvalidState = "INVALID_STATE";
+    public const string NotInMatch = "NOT_IN_MATCH";
+    public const string SetupNotDone = "SETUP_NOT_DONE";
+    public const string NotYourTurn = "NOT_YOUR_TURN";
+    public const string TicketsPending = "TICKETS_PENDING";
+    public const string ActionAlreadyTaken = "ACTION_ALREADY_TAKEN";
+    public const string RouteNotFound = "ROUTE_NOT_FOUND";
+    public const string RouteClaimed = "ROUTE_CLAIMED";
+    public const string DoubleRouteBlocked = "DOUBLE_ROUTE_BLOCKED";
+    public const string DoubleRouteSamePlayer = "DOUBLE_ROUTE_SAME_PLAYER";
+    public const string NotEnoughTrains = "NOT_ENOUGH_TRAINS";
+    public const string InvalidCardCount = "INVALID_CARD_COUNT";
+    public const string CardsNotInHand = "CARDS_NOT_IN_HAND";
+    public const string MixedColors = "MIXED_COLORS";
+    public const string WrongColor = "WRONG_COLOR";
+    public const string InvalidCard = "INVALID_CARD";
+    public const string LocomotiveNotAllowed = "LOCOMOTIVE_NOT_ALLOWED";
+    public const string NoCards = "NO_CARDS";
+    public const string NoTickets = "NO_TICKETS";
+    public const string NoPendingTickets = "NO_PENDING_TICKETS";
+    public const string InvalidTicket = "INVALID_TICKET";
+    public const string MustKeepOne = "MUST_KEEP_ONE";
+    public const string PlayerLeft = "PLAYER_LEFT";
+    public const string TurnLimitReached = "TURN_LIMIT_REACHED";
 }
 public static class FriendStatus
 {

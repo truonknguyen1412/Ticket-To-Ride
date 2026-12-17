@@ -27,6 +27,7 @@ public partial class AuthForm : Form
     private Button _btnPrimary = null!;
     private LinkLabel _lnkSwitchMode = null!;
     private LinkLabel _lnkForgotPassword = null!;
+    private LinkLabel _lnkShowPassword = null!;
     private Label _lblStatus = null!;
 
     private enum AuthMode { Login, Register, ForgotPassword }
@@ -272,7 +273,22 @@ public partial class AuthForm : Form
 
         _lnkForgotPassword.Click += (_, _) =>
             SwitchMode(AuthMode.ForgotPassword);
+        _lnkShowPassword = new LinkLabel
+        {
+            Text = "Hiện mật khẩu",
+            Font = new Font("Segoe UI", 11F),
+            LinkColor = green,
+            AutoSize = true,
+            Cursor = Cursors.Hand
+        };
 
+        _lnkShowPassword.Click += (_, _) =>
+        {
+            bool show = _txtPassword.UseSystemPasswordChar;   // đang ẩn -> chuyển sang hiện
+            _txtPassword.UseSystemPasswordChar = !show;
+            _txtConfirmPassword.UseSystemPasswordChar = !show;
+            PlaceShowPasswordLink();
+        };
         _lnkSwitchMode = new LinkLabel
         {
             Text = "Chưa có tài khoản? Đăng ký ngay",
@@ -305,7 +321,8 @@ public partial class AuthForm : Form
             _btnPrimary,
             _lblStatus,
             _lnkForgotPassword,
-            _lnkSwitchMode
+            _lnkSwitchMode,
+            _lnkShowPassword
         });
 
         TrackStrip trackStrip = new TrackStrip
@@ -317,7 +334,14 @@ public partial class AuthForm : Form
 
         Controls.Add(trackStrip);
     }
-
+    private void PlaceShowPasswordLink()
+    {
+        bool shown = !_txtPassword.UseSystemPasswordChar;
+        _lnkShowPassword.Text = shown ? "Ẩn mật khẩu" : "Hiện mật khẩu";
+        int y = _lnkShowPassword.Tag is int t ? t : 250;
+        int right = 70 + 660;   // left + inputWidth
+        _lnkShowPassword.Location = new Point(right - _lnkShowPassword.PreferredWidth, y);
+    }
     private void SwitchMode(AuthMode mode)
     {
         _currentMode = mode;
@@ -337,6 +361,7 @@ public partial class AuthForm : Form
         _lblConfirmPassword.Visible = false;
         _txtConfirmPassword.Visible = false;
         _lnkForgotPassword.Visible = false;
+        _lnkShowPassword.Visible = false;
 
         if (mode == AuthMode.Login)
         {
@@ -353,6 +378,9 @@ public partial class AuthForm : Form
             _lblPassword.Location = new Point(left, 250);
             _txtPassword.Location = new Point(left, 280);
             _txtPassword.Width = inputWidth;
+            _lnkShowPassword.Visible = true;
+            _lnkShowPassword.Tag = 250;
+            PlaceShowPasswordLink();
 
             _btnPrimary.Text = "ĐĂNG NHẬP";
             _btnPrimary.Location = new Point(left, 345);

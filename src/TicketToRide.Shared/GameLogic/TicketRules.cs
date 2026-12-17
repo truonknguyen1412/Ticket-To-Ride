@@ -1,6 +1,6 @@
 ﻿using TicketToRide.Shared.Enums;
 using TicketToRide.Shared.Models;
-
+using TicketToRide.Shared.Net;
 namespace TicketToRide.Shared.GameLogic;
 
 public record PlayerResult(Guid MatchPlayerId, int RouteScore, int TicketBonus, int TicketPenalty,
@@ -11,14 +11,14 @@ public static class TicketRules
 {
     public static ActionResult DrawTickets(GameState gs, Guid playerId, Random rng)
     {
-        if (gs.IsGameEnded()) return ActionResult.Fail("GAME_ENDED", "Ván chơi đã kết thúc");
+        if (gs.IsGameEnded()) return ActionResult.Fail( ErrorCodes.GameEnded, "Ván chơi đã kết thúc");
         var player = gs.Players.FirstOrDefault(p => p.MatchPlayerId == playerId);
-        if (player == null) return ActionResult.Fail("NOT_IN_MATCH", "Không phải người chơi trong ván");
-        if (player.PlayerStatus == PlayerStatus.Left) return ActionResult.Fail("PLAYER_LEFT", "Người chơi đã rời khỏi ván");
-        if (gs.IsSetupPhase) return ActionResult.Fail("SETUP_NOT_DONE", "Chờ mọi người chọn vé nhiệm vụ ban đầu");
-        if (gs.CurrentPlayerId != playerId) return ActionResult.Fail("NOT_YOUR_TURN", "Chưa tới lượt của bạn");
-        if (player.PendingTickets.Count > 0) return ActionResult.Fail("TICKETS_PENDING", "Cần chọn vé nhiệm vụ trước");
-        if (gs.CardsDrawnThisTurn > 0) return ActionResult.Fail("ACTION_ALREADY_TAKEN", "Bạn đã rút thẻ trong lượt này");
+        if (player == null) return ActionResult.Fail(ErrorCodes.NotInMatch, "Không phải người chơi trong ván");
+        if (player.PlayerStatus == PlayerStatus.Left) return ActionResult.Fail(ErrorCodes.PlayerLeft, "Người chơi đã rời khỏi ván");
+        if (gs.IsSetupPhase) return ActionResult.Fail(ErrorCodes.SetupNotDone, "Chờ mọi người chọn vé nhiệm vụ ban đầu");
+        if (gs.CurrentPlayerId != playerId) return ActionResult.Fail(ErrorCodes.NotYourTurn, "Chưa tới lượt của bạn");
+        if (player.PendingTickets.Count > 0) return ActionResult.Fail(ErrorCodes.TicketsPending, "Cần chọn vé nhiệm vụ trước");
+        if (gs.CardsDrawnThisTurn > 0) return ActionResult.Fail(ErrorCodes.ActionAlreadyTaken, "Bạn đã rút thẻ trong lượt này");
 
         if (gs.DestinationTicketDeck.Count <= 3 && gs.DestinationTicketDiscardPile.Count > 0)
         {
@@ -26,7 +26,7 @@ public static class TicketRules
             gs.DestinationTicketDiscardPile.Clear();
             GameSetup.Shuffle(gs.DestinationTicketDeck, rng);
         }
-        if (gs.DestinationTicketDeck.Count == 0) return ActionResult.Fail("NO_TICKETS", "Không còn vé nhiệm vụ để rút");
+        if (gs.DestinationTicketDeck.Count == 0) return ActionResult.Fail(ErrorCodes.NoTickets, "Không còn vé nhiệm vụ để rút");
 
         int n = Math.Min(3, gs.DestinationTicketDeck.Count);
         for (int i = 0; i < n; i++) player.PendingTickets.Add(GameSetup.TakeTop(gs.DestinationTicketDeck));
@@ -37,20 +37,20 @@ public static class TicketRules
     /// <summary>Chọn vé giữ lại trong số vé đang chờ. Chọn lần đầu (đầu ván) không tốn lượt; chọn khi rút vé giữa ván thì hết lượt.</summary>
     public static ActionResult KeepTickets(GameState gs, Guid playerId, IReadOnlyList<string> keepCodes)
     {
-        if (gs.IsGameEnded()) return ActionResult.Fail("GAME_ENDED", "Ván chơi đã kết thúc");
+        if (gs.IsGameEnded()) return ActionResult.Fail( ErrorCodes.GameEnded, "Ván chơi đã kết thúc");
         var player = gs.Players.FirstOrDefault(p => p.MatchPlayerId == playerId);
-        if (player == null) return ActionResult.Fail("NOT_IN_MATCH", "Không phải người chơi trong ván");
-        if (player.PlayerStatus == PlayerStatus.Left) return ActionResult.Fail("PLAYER_LEFT", "Người chơi đã rời khỏi ván");
-        if (player.PendingTickets.Count == 0) return ActionResult.Fail("NO_PENDING_TICKETS", "Không có vé nào đang chờ chọn");
+        if (player == null) return ActionResult.Fail(ErrorCodes.NotInMatch, "Không phải người chơi trong ván");
+        if (player.PlayerStatus == PlayerStatus.Left) return ActionResult.Fail(ErrorCodes.PlayerLeft, "Người chơi đã rời khỏi ván");
+        if (player.PendingTickets.Count == 0) return ActionResult.Fail(ErrorCodes.NoPendingTickets, "Không có vé nào đang chờ chọn");
 
         bool initial = gs.IsSetupPhase;
-        if (!initial && gs.CurrentPlayerId != playerId) return ActionResult.Fail("NOT_YOUR_TURN", "Chưa tới lượt của bạn");
+        if (!initial && gs.CurrentPlayerId != playerId) return ActionResult.Fail(ErrorCodes.NotYourTurn, "Chưa tới lượt của bạn");
 
         var keepSet = keepCodes.ToHashSet();
         var keep = player.PendingTickets.Where(t => keepSet.Contains(t.TicketCode)).ToList();
         if (keepSet.Count != keepCodes.Count || keep.Count != keepCodes.Count)
-            return ActionResult.Fail("INVALID_TICKET", "Vé chọn không nằm trong số vé đang chờ");
-        if (keep.Count < 1) return ActionResult.Fail("MUST_KEEP_ONE", "Phải giữ lại ít nhất 1 vé");
+            return ActionResult.Fail(ErrorCodes.InvalidTicket, "Vé chọn không nằm trong số vé đang chờ");
+        if (keep.Count < 1) return ActionResult.Fail(ErrorCodes.MustKeepOne, "Phải giữ lại ít nhất 1 vé");
 
         foreach (var t in player.PendingTickets)
         {
