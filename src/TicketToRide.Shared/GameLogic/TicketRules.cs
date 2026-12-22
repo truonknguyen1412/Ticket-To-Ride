@@ -173,7 +173,7 @@ public static class Scoring
         rows = rows
             .OrderByDescending(r => r.Total)
             .ThenByDescending(r => r.CompletedTickets)
-            .ThenByDescending(r => r.LongestRouteBonus)
+            .ThenByDescending(r => r.LongestRouteLength)
             .ToList();
 
         for (int i = 0; i < rows.Count; i++)
@@ -182,7 +182,7 @@ public static class Scoring
             if (i > 0
                 && rows[i].Total == rows[i - 1].Total
                 && rows[i].CompletedTickets == rows[i - 1].CompletedTickets
-                && rows[i].LongestRouteBonus == rows[i - 1].LongestRouteBonus)
+                && rows[i].LongestRouteLength == rows[i - 1].LongestRouteLength)
             {
                 place = rows[i - 1].Place;
             }

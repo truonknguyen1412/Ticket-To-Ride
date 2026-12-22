@@ -862,7 +862,7 @@ public sealed class Room
                                 (!sessionLookup.TryGetValue(x.PlayerId, out var s) || s.State != ConnState.LeftMatch)
                                 && x.Result.Total == topActive.Result.Total
                                 && x.Result.CompletedTickets == topActive.Result.CompletedTickets
-                                && x.Result.LongestRouteBonus == topActive.Result.LongestRouteBonus);
+                                && x.Result.LongestRouteLength == topActive.Result.LongestRouteLength);
 
                         bool isTopDraw = tiedFirstCount >= 2;
 
@@ -875,7 +875,7 @@ public sealed class Room
                             bool isTiedWinner = !isLeft && isTopDraw && topActive.Result != null
                                 && r.Total == topActive.Result.Total
                                 && r.CompletedTickets == topActive.Result.CompletedTickets
-                                && r.LongestRouteBonus == topActive.Result.LongestRouteBonus;
+                                && r.LongestRouteLength == topActive.Result.LongestRouteLength;
 
                             int rankDelta = 0;
                             int repDelta = 0;
