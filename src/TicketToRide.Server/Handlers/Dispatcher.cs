@@ -87,6 +87,7 @@ public sealed class Dispatcher
             case MessageTypes.FriendRemove:
             case MessageTypes.FriendHistory:
             case MessageTypes.FriendInvite:
+            case MessageTypes.FriendChat:
                 await _friends.HandleAsync(conn, session, msg);
                 break;
             case MessageTypes.Ping:

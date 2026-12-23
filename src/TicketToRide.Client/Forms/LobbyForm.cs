@@ -35,6 +35,22 @@ public partial class LobbyForm : Form
 
     // Khu vực trong phòng chờ
     private Panel _roomPanel = null!;
+    private RichTextBox _roomChatLog = null!;
+    private RichTextBox _friendChatLog = null!;
+    private TextBox _friendChatInput = null!;
+    private Label _lblFriendChatTitle = null!;
+    private Panel _friendChatPanel = null!;
+    private ListBox _friendSuggest = null!;
+    private List<string> _friendNames = new();
+    private Panel _toast = null!;
+    private Label _toastTitle = null!;
+    private Label _toastBody = null!;
+    private readonly System.Windows.Forms.Timer _toastTimer = new() { Interval = 15 };
+    private const int ToastY = 12;      // vị trí dừng của thông báo (tính từ mép trên)
+    private int _toastDir;              // 1 = đang trượt xuống, 0 = đứng yên, -1 = đang rút lên
+    private int _toastHold;             // số nhịp còn lại để đứng yên (khoảng 3 giây)
+    private string _toastFrom = "";
+    private TextBox _roomChatInput = null!;
     private Label _lblRoomCodeValue = null!;
     private Button _btnCopyCode = null!;
     private Label _lblRoomHint = null!;
@@ -506,6 +522,10 @@ public partial class LobbyForm : Form
         _entryPanel.Controls.Add(stageHost);
         _entryPanel.Controls.Add(bottomBar);
         _entryPanel.Controls.Add(tabBar);
+        var friendChat = BuildFriendChatPanel();
+        _entryPanel.Controls.Add(friendChat);
+        _entryPanel.Resize += (_, _) => PlaceFriendChat();
+        Shown += (_, _) => PlaceFriendChat();
 
         ApplyModeSelection();
         SelectTab(true);
@@ -1029,6 +1049,51 @@ public partial class LobbyForm : Form
         actionBar.Controls.Add(_btnReady);
 
         _roomPanel.Controls.Add(_lvMembers);
+
+        _roomChatLog = new RichTextBox
+        {
+            Dock = DockStyle.Fill,
+            ReadOnly = true,
+            BackColor = _paper,
+            BorderStyle = BorderStyle.FixedSingle,
+            Font = new Font("Segoe UI", 9.5F),
+            DetectUrls = false,
+            HideSelection = false,
+            ScrollBars = RichTextBoxScrollBars.Vertical
+        };
+        _roomChatInput = new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Font = new Font("Segoe UI", 10F),
+            MaxLength = Protocol.MaxChatLength,
+            PlaceholderText = "Nhập tin nhắn rồi nhấn Enter..."
+        };
+        var btnRoomChat = new Button
+        {
+            Text = "Gửi",
+            Dock = DockStyle.Right,
+            Width = 70,
+            BackColor = _forestGreen,
+            ForeColor = Color.White,
+            FlatStyle = FlatStyle.Flat,
+            Cursor = Cursors.Hand
+        };
+        btnRoomChat.FlatAppearance.BorderSize = 0;
+        var chatInputRow = new Panel { Dock = DockStyle.Bottom, Height = 30 };
+        chatInputRow.Controls.Add(_roomChatInput);
+        chatInputRow.Controls.Add(btnRoomChat);
+        var chatPanel = new Panel { Dock = DockStyle.Bottom, Height = 170, Padding = new Padding(0, 8, 0, 0) };
+        chatPanel.Controls.Add(_roomChatLog);
+        chatPanel.Controls.Add(chatInputRow);
+        btnRoomChat.Click += async (_, _) => await SendRoomChatAsync();
+        _roomChatInput.KeyDown += async (_, e) =>
+        {
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true;
+            await SendRoomChatAsync();
+        };
+
+        _roomPanel.Controls.Add(chatPanel);
         _roomPanel.Controls.Add(actionBar);
         _roomPanel.Controls.Add(topBar);
     }
@@ -1224,7 +1289,21 @@ public partial class LobbyForm : Form
                     SetStatus(mp?.Message ?? "Bạn bị phạt do không xác nhận sẵn sàng.", true);
                     break;
                 }
+            case MessageTypes.FriendChatMessage:
+                {
+                    var fc = msg.ReadPayload<FriendChatMessagePayload>();
+                    if (fc != null && Visible) OnFriendChatReceived(fc);
+                    break;
+                }
+            case MessageTypes.ChatMessage:
+                {
+                    var cm = msg.ReadPayload<ChatMessagePayload>();
+                    if (cm != null && _roomPanel.Visible)
+                        AppendRoomChat(cm.PlayerId == _client?.PlayerId ? "Bạn" : cm.Name, cm.Text);
+                    break;
+                }
             case MessageTypes.FriendUpdate:
+                _ = RefreshFriendNamesAsync();
                 _ = RefreshFriendBadgeAsync();
                 break;
             case MessageTypes.RoomInvite:
@@ -1586,9 +1665,353 @@ public partial class LobbyForm : Form
         ApplyLeaveButtonVisibility();
         ClearReadyCheckLine();
     }
+    private Panel BuildFriendChatPanel()
+    {
+        _friendChatPanel = new Panel
+        {
+            Size = new Size(340, 175),
+            BackColor = Theme.Paper,
+            BorderStyle = BorderStyle.FixedSingle,
+            Padding = new Padding(6)
+        };
 
+        _lblFriendChatTitle = new Label
+        {
+            Text = "TRÒ CHUYỆN VỚI BẠN BÈ",
+            Dock = DockStyle.Top,
+            Height = 24,
+            Font = Theme.Title(10.5F),
+            ForeColor = Theme.Navy
+        };
+        _friendChatLog = new RichTextBox
+        {
+            Dock = DockStyle.Fill,
+            ReadOnly = true,
+            BackColor = Theme.Paper,
+            BorderStyle = BorderStyle.None,
+            Font = Theme.Body(9.5F),
+            DetectUrls = false,
+            HideSelection = false,
+            ScrollBars = RichTextBoxScrollBars.Vertical
+        };
+        _friendSuggest = new ListBox
+        {
+            Dock = DockStyle.Bottom,
+            Visible = false,
+            IntegralHeight = false,
+            Font = Theme.Body(10F),
+            BorderStyle = BorderStyle.FixedSingle
+        };
+        _friendChatInput = new TextBox
+        {
+            Dock = DockStyle.Bottom,
+            Font = Theme.Body(10.5F),
+            MaxLength = Protocol.MaxChatLength + 30,
+            PlaceholderText = "Gõ @ để chọn bạn bè, rồi nhập nội dung"
+        };
+
+        _friendChatInput.Enter += (_, _) => { ClearFriendChatSign(); _ = RefreshFriendNamesAsync(); };
+        _friendChatLog.Click += (_, _) => ClearFriendChatSign();
+        _friendChatInput.TextChanged += (_, _) => UpdateFriendSuggestions();
+        _friendSuggest.Click += (_, _) => PickFriendSuggestion();
+        _friendChatInput.KeyDown += async (_, e) =>
+        {
+            if (_friendSuggest.Visible)
+            {
+                if (e.KeyCode == Keys.Down || e.KeyCode == Keys.Up)
+                {
+                    int n = _friendSuggest.Items.Count;
+                    int i = _friendSuggest.SelectedIndex + (e.KeyCode == Keys.Down ? 1 : -1);
+                    _friendSuggest.SelectedIndex = (i + n) % n;
+                    e.SuppressKeyPress = true;
+                    return;
+                }
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    PickFriendSuggestion();
+                    return;
+                }
+                if (e.KeyCode == Keys.Escape)
+                {
+                    e.SuppressKeyPress = true;
+                    HideFriendSuggest();
+                    return;
+                }
+            }
+            if (e.KeyCode != Keys.Enter) return;
+            e.SuppressKeyPress = true;
+            await SendFriendChatAsync();
+        };
+
+        _friendChatPanel.Controls.Add(_friendChatLog);
+        _friendChatPanel.Controls.Add(_friendSuggest);
+        _friendChatPanel.Controls.Add(_friendChatInput);
+        _friendChatPanel.Controls.Add(_lblFriendChatTitle);
+        return _friendChatPanel;
+    }
+
+    /// <summary>Đặt khung chat ở góc phải dưới của sảnh, nổi lên trên các thành phần khác.</summary>
+    private void PlaceFriendChat()
+    {
+        if (_friendChatPanel == null) return;
+        _friendChatPanel.Location = new Point(
+            _entryPanel.ClientSize.Width - _friendChatPanel.Width - 16,
+            _entryPanel.ClientSize.Height - _friendChatPanel.Height - 12);
+        _friendChatPanel.BringToFront();
+    }
+
+    /// <summary>Bỏ dấu + chữ thường, để gõ "teo" vẫn lọc ra "Tèo".</summary>
+    private static string Fold(string s)
+    {
+        var sb = new System.Text.StringBuilder();
+        foreach (var ch in s.Normalize(System.Text.NormalizationForm.FormD))
+            if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(ch) != System.Globalization.UnicodeCategory.NonSpacingMark)
+                sb.Append(ch);
+        return sb.ToString().Replace('đ', 'd').Replace('Đ', 'D').ToLowerInvariant();
+    }
+
+    private async Task RefreshFriendNamesAsync()
+    {
+        if (_client == null) return;
+        try
+        {
+            _friendNames = (await _client.GetFriendsAsync()).Friends.Select(f => f.Username).ToList();
+            UpdateFriendSuggestions();
+        }
+        catch { /* mất kết nối: giữ danh sách cũ */ }
+    }
+
+    private void UpdateFriendSuggestions()
+    {
+        string t = _friendChatInput.Text;
+        if (!t.StartsWith('@')) { HideFriendSuggest(); return; }
+
+        string q = t[1..];
+        // đã chọn xong tên (có dấu cách phía sau), đang gõ nội dung → không gợi ý nữa
+        if (_friendNames.Any(n => q.StartsWith(n + " ", StringComparison.OrdinalIgnoreCase)))
+        {
+            HideFriendSuggest();
+            return;
+        }
+
+        string fq = Fold(q);
+        var hits = _friendNames
+            .Where(n => Fold(n).Contains(fq))
+            .OrderBy(n => Fold(n).StartsWith(fq) ? 0 : 1)
+            .ThenBy(n => n)
+            .ToList();
+        if (hits.Count == 0) { HideFriendSuggest(); return; }
+
+        _friendSuggest.BeginUpdate();
+        _friendSuggest.Items.Clear();
+        foreach (var n in hits) _friendSuggest.Items.Add(n);
+        _friendSuggest.EndUpdate();
+        _friendSuggest.SelectedIndex = 0;
+        _friendSuggest.Height = Math.Min(hits.Count, 4) * _friendSuggest.ItemHeight + 4;
+        _friendSuggest.Visible = true;
+    }
+
+    private void HideFriendSuggest() => _friendSuggest.Visible = false;
+
+    private void PickFriendSuggestion()
+    {
+        if (_friendSuggest.SelectedItem is not string name) return;
+        HideFriendSuggest();
+        SetFriendChatTarget(name);
+        _friendChatInput.Focus();
+    }
+    private void EnsureToast()
+    {
+        if (_toast != null) return;
+
+        _toast = new Panel
+        {
+            Size = new Size(300, 62),
+            BackColor = Color.White,
+            BorderStyle = BorderStyle.FixedSingle,
+            Cursor = Cursors.Hand,
+            Visible = false
+        };
+        _toastTitle = new Label
+        {
+            Location = new Point(14, 7),
+            Size = new Size(276, 22),
+            Font = Theme.Body(10F, FontStyle.Bold),
+            ForeColor = Theme.Navy,
+            AutoEllipsis = true
+        };
+        _toastBody = new Label
+        {
+            Location = new Point(14, 31),
+            Size = new Size(276, 22),
+            Font = Theme.Body(9.5F),
+            ForeColor = Theme.Ink,
+            AutoEllipsis = true
+        };
+        _toast.Controls.Add(_toastTitle);
+        _toast.Controls.Add(_toastBody);
+        _toast.Controls.Add(new Panel { Dock = DockStyle.Left, Width = 5, BackColor = Theme.Red });
+
+        EventHandler click = (_, _) => OnToastClicked();
+        _toast.Click += click;
+        _toastTitle.Click += click;
+        _toastBody.Click += click;
+
+        Controls.Add(_toast);
+        _toastTimer.Tick += (_, _) => ToastStep();
+    }
+
+    private void ShowChatToast(string from, string text)
+    {
+        EnsureToast();
+        bool alreadyShowing = _toast.Visible;
+        _toastFrom = from;
+        _toastTitle.Text = "● " + from;
+        _toastBody.Text = text.Replace('\n', ' ');
+        if (!alreadyShowing)
+            _toast.Location = new Point(ClientSize.Width - _toast.Width - 16, -_toast.Height);
+        _toast.Visible = true;
+        _toast.BringToFront();
+        _toastDir = 1;
+        _toastHold = 220;
+        _toastTimer.Start();
+    }
+
+    private void ToastStep()
+    {
+        int x = ClientSize.Width - _toast.Width - 16;
+        int y = _toast.Top;
+
+        if (_toastDir == 1)                 // trượt xuống chậm rãi
+        {
+            y = Math.Min(y + 2, ToastY);
+            if (y == ToastY) _toastDir = 0;
+        }
+        else if (_toastDir == 0)            // đứng yên một lúc
+        {
+            if (--_toastHold <= 0) _toastDir = -1;
+        }
+        else                                // rút lên rồi ẩn
+        {
+            y -= 3;
+            if (y <= -_toast.Height)
+            {
+                _toast.Visible = false;
+                _toastTimer.Stop();
+                return;
+            }
+        }
+        _toast.Location = new Point(x, y);
+    }
+
+    private void OnToastClicked()
+    {
+        _toastHold = 0;
+        _toastDir = -1;                     // rút thông báo lên
+        if (_entryPanel.Visible && _friendChatPanel.Visible)
+        {
+            SetFriendChatTarget(_toastFrom);
+            _friendChatInput.Focus();
+        }
+    }
+
+    private void ClearFriendChatSign()
+    {
+        _lblFriendChatTitle.Text = "TRÒ CHUYỆN VỚI BẠN BÈ";
+        _lblFriendChatTitle.ForeColor = Theme.Navy;
+    }
+
+    private void OnFriendChatReceived(FriendChatMessagePayload m)
+    {
+        bool shownInWindow = FriendChatForm.TryDeliver(m);   // đang mở cửa sổ chat với người này
+        AppendFriendChat(m.FromName, m.Text, Theme.Navy);    // luôn lưu vào khung chat ở sảnh
+        if (shownInWindow) return;
+
+        _lblFriendChatTitle.Text = "● TIN NHẮN MỚI";
+        _lblFriendChatTitle.ForeColor = Theme.Red;
+        System.Media.SystemSounds.Asterisk.Play();
+        ShowChatToast(m.FromName, m.Text);
+        if (_friendChatInput.TextLength == 0) SetFriendChatTarget(m.FromName); // để trả lời nhanh
+    }
+
+    private void SetFriendChatTarget(string name)
+    {
+        _friendChatInput.Text = "@" + name + " ";
+        _friendChatInput.SelectionStart = _friendChatInput.TextLength;
+    }
+
+
+    private async Task SendFriendChatAsync()
+    {
+        string raw = _friendChatInput.Text.Trim();
+        if (raw.Length == 0 || _client == null) return;
+        if (!raw.StartsWith('@'))
+        {
+            AppendFriendChat("Hệ thống", "Hãy bắt đầu bằng @tên bạn bè, ví dụ: @Minh xin chào", Theme.Red);
+            return;
+        }
+        try
+        {
+            var friends = (await _client.GetFriendsAsync()).Friends;
+            string body = raw[1..];
+            var f = friends
+                .Where(x => body.StartsWith(x.Username, StringComparison.OrdinalIgnoreCase)
+                            && (body.Length == x.Username.Length || char.IsWhiteSpace(body[x.Username.Length])))
+                .OrderByDescending(x => x.Username.Length)
+                .FirstOrDefault();
+            if (f == null)
+            {
+                AppendFriendChat("Hệ thống", "Không tìm thấy bạn bè có tên đó. Kiểm tra lại phần sau dấu @.", Theme.Red);
+                return;
+            }
+            string text = body[f.Username.Length..].Trim();
+            if (text.Length == 0) return;
+
+            await _client.SendFriendChatAsync(f.AccountId, text);
+            AppendFriendChat("Bạn → " + f.Username, text, Theme.Forest);
+            SetFriendChatTarget(f.Username);
+        }
+        catch (Exception ex)
+        {
+            AppendFriendChat("Hệ thống", "Không gửi được: " + ex.Message, Theme.Red);
+        }
+    }
+
+    private void AppendFriendChat(string name, string text, Color color)
+    {
+        _friendChatLog.SelectionStart = _friendChatLog.TextLength;
+        _friendChatLog.SelectionFont = Theme.Body(9.5F, FontStyle.Bold);
+        _friendChatLog.SelectionColor = color;
+        _friendChatLog.AppendText(name + ": ");
+        _friendChatLog.SelectionFont = Theme.Body(9.5F);
+        _friendChatLog.SelectionColor = Theme.Ink;
+        _friendChatLog.AppendText(text + "\n");
+        _friendChatLog.ScrollToCaret();
+    }
+    private void AppendRoomChat(string name, string text)
+    {
+        _roomChatLog.SelectionStart = _roomChatLog.TextLength;
+        _roomChatLog.SelectionFont = new Font(_roomChatLog.Font, FontStyle.Bold);
+        _roomChatLog.SelectionColor = name == "Bạn" ? _forestGreen : _navy;
+        _roomChatLog.AppendText(name + ": ");
+        _roomChatLog.SelectionFont = _roomChatLog.Font;
+        _roomChatLog.SelectionColor = _roomChatLog.ForeColor;
+        _roomChatLog.AppendText(text + "\n");
+        _roomChatLog.ScrollToCaret();
+    }
+
+    private async Task SendRoomChatAsync()
+    {
+        string text = _roomChatInput.Text.Trim();
+        if (text.Length == 0 || _client == null) return;
+        _roomChatInput.Clear();
+        try { await _client.SendChatAsync(text); }
+        catch (Exception ex) { AppendRoomChat("Hệ thống", "Không gửi được tin nhắn: " + ex.Message); }
+    }
     private void ShowRoomView(string code)
     {
+        if (_currentRoomCode != code) _roomChatLog.Clear();
         _currentRoomCode = code;
         _lblRoomCodeValue.Text = code;
         _entryPanel.Visible = false;

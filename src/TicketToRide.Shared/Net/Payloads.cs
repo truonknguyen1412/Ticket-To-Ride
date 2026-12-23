@@ -51,6 +51,8 @@ public record ChatPayload(string? Text);
 public record ChatMessagePayload(string PlayerId, string Name, string Text, DateTime SentAtUtc);
 public record FriendAddPayload(string? Username);
 public record FriendTargetPayload(string? AccountId);
+public record FriendChatPayload(string? AccountId, string? Text);
+public record FriendChatMessagePayload(string FromAccountId, string FromName, string Text, DateTime SentAtUtc);
 public record FriendRespondPayload(string? AccountId, bool Accept);
 public record FriendEntryPayload(string AccountId, string Username, int RankPoints, string Status);
 public record FriendRequestEntryPayload(string AccountId, string Username, int RankPoints);

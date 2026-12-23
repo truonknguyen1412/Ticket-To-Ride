@@ -44,6 +44,7 @@ public sealed class FriendService
                 case MessageTypes.FriendRemove: await OnRemoveAsync(conn, me, msg); break;
                 case MessageTypes.FriendHistory: await OnHistoryAsync(conn, me, msg); break;
                 case MessageTypes.FriendInvite: await OnInviteAsync(conn, session, me, msg); break;
+                case MessageTypes.FriendChat: await OnChatAsync(conn, session, me, msg); break;
             }
         }
         catch (Exception ex)
@@ -240,7 +241,33 @@ public sealed class FriendService
         _log.Ok(Tag, $"\"{session.PlayerName}\" mời \"{target.PlayerName}\" vào phòng {room.Code}");
         Ack(conn, msg, $"Đã gửi lời mời tới {target.PlayerName}.");
     }
+    async Task OnChatAsync(Connection conn, Session session, Guid me, Message msg)
+    {
+        var p = msg.ReadPayload<FriendChatPayload>();
+        var text = p?.Text?.Trim();
+        if (!Guid.TryParse(p?.AccountId, out var other) || string.IsNullOrEmpty(text))
+        {
+            Err(conn, msg, ErrorCodes.BadPayload, "Thiếu người nhận hoặc nội dung tin nhắn.");
+            return;
+        }
+        if (text.Length > Protocol.MaxChatLength) text = text[..Protocol.MaxChatLength];
 
+        if (!await _accounts.AreFriendsAsync(me, other))
+        {
+            Err(conn, msg, ErrorCodes.NotFriends, "Người này chưa là bạn bè của bạn.");
+            return;
+        }
+        var target = _sessions.FindByDbAccount(other);
+        if (target?.Conn == null)
+        {
+            Err(conn, msg, ErrorCodes.InviteRejected, "Bạn này đang offline.");
+            return;
+        }
+
+        target.Conn.Enqueue(Message.Create(MessageTypes.FriendChatMessage,
+            new FriendChatMessagePayload(me.ToString(), session.PlayerName, text, DateTime.UtcNow)).ToJson());
+        Ack(conn, msg, "Đã gửi.");
+    }
     // ---------------------------------------------------------------- tiện ích
 
     /// <summary>Báo cho người kia (nếu đang online) rằng danh sách bạn bè của họ đã đổi.</summary>
