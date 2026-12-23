@@ -302,6 +302,10 @@ public class FriendsForm : Form
 
         var hist = RightButton(row, "Lịch sử", Theme.Navy, 84, ref x);
         hist.Click += async (_, _) => await ShowHistoryAsync(f);
+        var chat = RightButton(row, "Nhắn tin", Theme.Gold, 84, ref x);
+        chat.ForeColor = Theme.Ink;
+        chat.Enabled = f.Status == FriendStatus.Online || f.Status == FriendStatus.InRoom;
+        chat.Click += (_, _) => FriendChatForm.OpenWith(_client, f.AccountId, f.Username, Owner ?? this);
 
         if (_canInvite())
         {

@@ -125,7 +125,8 @@ public sealed class GameClient : IDisposable
         return r.ReadPayload<FriendHistoryPayload>()
             ?? throw new ServerErrorException("BAD_PAYLOAD", "Server trả dữ liệu lịch sử không hợp lệ.");
     }
-
+    public Task SendFriendChatAsync(string accountId, string text) =>
+    RequestAsync(MessageTypes.FriendChat, new FriendChatPayload(accountId, text));
     public Task InviteFriendAsync(string accountId) =>
         RequestAsync(MessageTypes.FriendInvite, new FriendTargetPayload(accountId));
 

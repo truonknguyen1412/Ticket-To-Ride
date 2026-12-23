@@ -71,6 +71,8 @@ public static class MessageTypes
     public const string FriendRespond = "FRIEND_RESPOND";
     public const string FriendRemove = "FRIEND_REMOVE";
     public const string FriendHistory = "FRIEND_HISTORY";
+    public const string FriendChat = "FRIEND_CHAT";                 // client gửi: nhắn tin riêng cho bạn
+    public const string FriendChatMessage = "FRIEND_CHAT_MESSAGE";  // server đẩy: có tin nhắn riêng từ bạn
     public const string FriendInvite = "FRIEND_INVITE";
     public const string FriendUpdate = "FRIEND_UPDATE";   // server đẩy: có thay đổi bạn bè, hãy tải lại
     public const string RoomInvite = "ROOM_INVITE";       // server đẩy: lời mời vào phòng
