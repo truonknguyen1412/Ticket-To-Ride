@@ -62,6 +62,13 @@ public sealed class RoomManager
             .ToList();
     }
 
+    /// <summary>SEC-07: Hủy timer và đóng sạch kênh Inbox của toàn bộ phòng đang quản lý khi Server dừng.</summary>
+    public void ShutdownAllRooms()
+    {
+        foreach (var room in _rooms.Values.ToArray())
+            room.Shutdown();
+    }
+
     public bool HasActiveMemberForAccountKey(string accountKey)
     {
         foreach (var room in _rooms.Values)
@@ -107,6 +114,15 @@ public sealed class RoomManager
     {
         _roomOfPlayer[s.PlayerId] = code;
         s.RoomCode = code;
+    }
+
+    /// <summary>SEC-03: Gắn người chơi vào phòng một cách nguyên tử. Trả false nếu người chơi đã thuộc phòng khác.</summary>
+    public bool TryBind(Session s, string code)
+    {
+        if (!_roomOfPlayer.TryAdd(s.PlayerId, code))
+            return false;
+        s.RoomCode = code;
+        return true;
     }
 
     public void Unbind(Session s)

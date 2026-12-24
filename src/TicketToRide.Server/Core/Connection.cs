@@ -1,4 +1,5 @@
 using System.Net.Sockets;
+using System.Text;
 using System.Threading.Channels;
 using TicketToRide.Shared;
 using TicketToRide.Shared.Net;
@@ -8,6 +9,7 @@ namespace TicketToRide.Server;
 /// <summary>
 /// Một thể hiện cho mỗi client: đọc khung, hàng đợi ghi (đúng một luồng ghi).
 /// Không biết luật chơi. Hàng đợi ghi đầy (256 khung) thì đóng kết nối (mục 5.1).
+/// Giai đoạn 9 (Task 9.2): thêm giới hạn tốc độ khung và trần kích thước khung client (64 KiB).
 /// </summary>
 public sealed class Connection
 {
@@ -19,8 +21,12 @@ public sealed class Connection
             SingleReader = true,
             FullMode = BoundedChannelFullMode.Wait,
         });
+    readonly FrameRateLimiter _rateLimiter = new(
+        ServerSecurityGuard.MaxFramesPerSecond,
+        TimeSpan.FromSeconds(1));
 
     int _closed;
+    int _rateViolations;
     long _lastSeenTicks = DateTime.UtcNow.Ticks;
 
     public Connection(TcpClient tcp)
@@ -60,10 +66,44 @@ public sealed class Connection
     {
         try
         {
-            while (!ct.IsCancellationRequested)
+            while (!ct.IsCancellationRequested && !IsClosed)
             {
                 var json = await Framing.ReadAsync(_stream, ct);
                 if (json == null) break;
+
+                // SEC-02: Chặn flood khung vượt ngưỡng khung/giây (không gia hạn LastSeenUtc)
+                if (!_rateLimiter.TryAcquire())
+                {
+                    _rateViolations++;
+                    Enqueue(Message.Create(
+                        MessageTypes.Error,
+                        new ErrorPayload(ErrorCodes.TooManyAttempts, "Bạn gửi yêu cầu quá nhanh. Vui lòng chậm lại.")).ToJson());
+
+                    if (_rateViolations >= ServerSecurityGuard.MaxRateLimitViolations)
+                    {
+                        Close();
+                        break;
+                    }
+                    continue;
+                }
+
+                // SEC-05: Khung client > 64 KiB (tầng dây Framing.cs vẫn khóa cứng 1 MiB)
+                if (Encoding.UTF8.GetByteCount(json) > ServerSecurityGuard.MaxClientFrameBytes)
+                {
+                    _rateViolations++;
+                    Enqueue(Message.Create(
+                        MessageTypes.Error,
+                        new ErrorPayload(ErrorCodes.BadMessage, "Kích thước thông điệp vượt quá giới hạn cho phép.")).ToJson());
+
+                    if (_rateViolations >= ServerSecurityGuard.MaxRateLimitViolations)
+                    {
+                        Close();
+                        break;
+                    }
+                    continue;
+                }
+
+                _rateViolations = 0;
                 Interlocked.Exchange(ref _lastSeenTicks, DateTime.UtcNow.Ticks);
                 await onFrame(this, json);      // chờ xong mới đọc khung kế tiếp -> giữ đúng thứ tự
             }

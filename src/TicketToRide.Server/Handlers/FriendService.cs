@@ -87,10 +87,10 @@ public sealed class FriendService
 
     async Task OnAddAsync(Connection conn, Session session, Guid me, Message msg)
     {
-        var name = msg.ReadPayload<FriendAddPayload>()?.Username?.Trim();
-        if (string.IsNullOrEmpty(name))
+        var rawName = msg.ReadPayload<FriendAddPayload>()?.Username;
+        if (!ServerSecurityGuard.TryValidateUsername(rawName, out var name))
         {
-            Err(conn, msg, ErrorCodes.BadPayload, "Hãy nhập tên người chơi.");
+            Err(conn, msg, ErrorCodes.BadPayload, $"Tên người chơi phải dài 1–{Protocol.MaxPlayerNameLength} ký tự và không chứa ký tự điều khiển.");
             return;
         }
 
@@ -241,16 +241,16 @@ public sealed class FriendService
         _log.Ok(Tag, $"\"{session.PlayerName}\" mời \"{target.PlayerName}\" vào phòng {room.Code}");
         Ack(conn, msg, $"Đã gửi lời mời tới {target.PlayerName}.");
     }
+
     async Task OnChatAsync(Connection conn, Session session, Guid me, Message msg)
     {
         var p = msg.ReadPayload<FriendChatPayload>();
-        var text = p?.Text?.Trim();
+        var text = ServerSecurityGuard.SanitizeSingleLine(p?.Text, Protocol.MaxChatLength);
         if (!Guid.TryParse(p?.AccountId, out var other) || string.IsNullOrEmpty(text))
         {
             Err(conn, msg, ErrorCodes.BadPayload, "Thiếu người nhận hoặc nội dung tin nhắn.");
             return;
         }
-        if (text.Length > Protocol.MaxChatLength) text = text[..Protocol.MaxChatLength];
 
         if (!await _accounts.AreFriendsAsync(me, other))
         {
@@ -268,6 +268,7 @@ public sealed class FriendService
             new FriendChatMessagePayload(me.ToString(), session.PlayerName, text, DateTime.UtcNow)).ToJson());
         Ack(conn, msg, "Đã gửi.");
     }
+
     // ---------------------------------------------------------------- tiện ích
 
     /// <summary>Báo cho người kia (nếu đang online) rằng danh sách bạn bè của họ đã đổi.</summary>

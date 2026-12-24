@@ -37,6 +37,7 @@ public sealed class Room
     const int RecoveryConfirmSeconds = 60;
     const int EndedRetentionSeconds = 600;
     const int TurnTimeoutSeconds = Protocol.TurnSeconds;
+    const int InboxCapacity = 1024; // SEC-02: giới hạn trần hàng đợi lệnh phòng
 
     enum TimerKind { LobbyGrace, InGameGrace, RecoveryConfirm, EndedCleanup }
     readonly record struct ActiveTimer(int Seq, TimerKind Kind);
@@ -55,6 +56,8 @@ public sealed class Room
     readonly Dictionary<(string PlayerId, string ReqId), string> _processed = new();
     readonly Dictionary<string, Queue<string>> _processedOrder = new();
     readonly Dictionary<string, ActiveTimer> _timers = new();
+    readonly CancellationTokenSource _roomCts = new(); // SEC-01 & SEC-07: hủy sạch timer khi đóng/dừng phòng
+    int _timersCancelled;
     Guid? _dbRoomId;
     Guid? _dbMatchId;
     int _seqCounter;
@@ -116,21 +119,52 @@ public sealed class Room
     };
 
     public Channel<RoomCommand> Inbox { get; } =
-        Channel.CreateUnbounded<RoomCommand>(new UnboundedChannelOptions { SingleReader = true });
+        Channel.CreateBounded<RoomCommand>(new BoundedChannelOptions(InboxCapacity)
+        {
+            SingleReader = true,
+            FullMode = BoundedChannelFullMode.Wait,
+        });
 
     public Task RunAsync() => Task.Run(async () =>
     {
-        await foreach (var cmd in Inbox.Reader.ReadAllAsync())
+        try
         {
-            try { await HandleAsync(cmd); }
-            catch (Exception ex)
+            await foreach (var cmd in Inbox.Reader.ReadAllAsync())
             {
-                LogError(ex.ToString());
-                if (cmd is ClientMessage c)
-                    SendError(c.Session, c.Msg, ErrorCodes.InternalError, "Lỗi nội bộ của server");
+                try { await HandleAsync(cmd); }
+                catch (Exception ex)
+                {
+                    LogError(ex.ToString());
+                    if (cmd is ClientMessage c)
+                        SendError(c.Session, c.Msg, ErrorCodes.InternalError, "Lỗi nội bộ của server");
+                }
             }
         }
+        finally
+        {
+            CancelRoomTimers();
+            _roomCts.Dispose();
+        }
     });
+
+    /// <summary>SEC-07: Hủy toàn bộ timer và đóng sạch kênh Inbox khi Server dừng.</summary>
+    public void Shutdown()
+    {
+        Status = RoomStatus.Closed;
+        _readyCheckSeq++;
+        _turnTimerSeq++;
+        CancelRoomTimers();
+        Inbox.Writer.TryComplete();
+    }
+
+    void CancelRoomTimers()
+    {
+        if (Interlocked.Exchange(ref _timersCancelled, 1) == 0)
+        {
+            try { _roomCts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
 
     async Task HandleAsync(RoomCommand cmd)
     {
@@ -243,14 +277,37 @@ public sealed class Room
 
     async Task OnJoinAsync(Session s, Message msg)
     {
+        // SEC-03: Tái kiểm tra thành viên đang ở phòng hiện tại hoặc phòng khác trước khi nhận vào phòng
+        if (Find(s.PlayerId) != null)
+        {
+            SendError(s, msg, ErrorCodes.AlreadyInRoom, "Bạn đang ở trong một phòng");
+            return;
+        }
+        var existingRoom = _manager.FindByPlayer(s.PlayerId);
+        if (existingRoom != null && !ReferenceEquals(existingRoom, this))
+        {
+            SendError(s, msg, ErrorCodes.AlreadyInRoom, "Bạn đang ở trong một phòng");
+            return;
+        }
+
         if (Status != RoomStatus.Lobby) { SendError(s, msg, ErrorCodes.RoomInGame, "Phòng đã bắt đầu ván"); return; }
         if (_members.Count >= Protocol.MaxPlayers) { SendError(s, msg, ErrorCodes.RoomFull, "Phòng đã đầy"); return; }
         if (_members.Any(m => string.Equals(m.Session.PlayerName, s.PlayerName, StringComparison.OrdinalIgnoreCase)))
         { SendError(s, msg, ErrorCodes.NameTaken, "Tên người chơi đã có trong phòng"); return; }
 
+        // SEC-03: Gắn người chơi vào phòng một cách nguyên tử để chặn 2 JOIN_ROOM đồng thời (<1ms) vào 2 phòng
+        if (!_manager.TryBind(s, Code))
+        {
+            var boundRoom = _manager.FindByPlayer(s.PlayerId);
+            if (!ReferenceEquals(boundRoom, this))
+            {
+                SendError(s, msg, ErrorCodes.AlreadyInRoom, "Bạn đang ở trong một phòng");
+                return;
+            }
+        }
+
         if (s.Conn != null) s.State = ConnState.Connected;
         lock (_members) { _members.Add(new Member(s) { Ready = false }); }
-        _manager.Bind(s, Code);
 
         if (_sqlPersistence != null)
         {
@@ -281,13 +338,22 @@ public sealed class Room
         _readyCheckStarted = true;
         _readyCheckRemaining = Protocol.ReadyCheckSeconds;
         var seq = ++_readyCheckSeq;
+        var ct = _roomCts.Token;
+        // SEC-01 & SEC-07: Dùng PeriodicTimer + CancellationToken và điều kiện thoát tường minh
         _ = Task.Run(async () =>
         {
-            while (true)
+            try
             {
-                await Task.Delay(TimeSpan.FromSeconds(1));
-                Inbox.Writer.TryWrite(new TimerFired(seq, "__READY_CHECK__"));
+                using var timer = new PeriodicTimer(TimeSpan.FromSeconds(1));
+                while (await timer.WaitForNextTickAsync(ct))
+                {
+                    if (Status != RoomStatus.Lobby || _readyCheckResolved || seq != _readyCheckSeq)
+                        break;
+                    if (!Inbox.Writer.TryWrite(new TimerFired(seq, "__READY_CHECK__")))
+                        break;
+                }
             }
+            catch (OperationCanceledException) { }
         });
     }
 
@@ -374,10 +440,15 @@ public sealed class Room
         _trackedStateVersion = curVer;
 
         var seq = ++_turnTimerSeq;
+        var ct = _roomCts.Token;
         _ = Task.Run(async () =>
         {
-            await Task.Delay(TimeSpan.FromSeconds(TurnTimeoutSeconds));
-            Inbox.Writer.TryWrite(new TimerFired(seq, "__TURN_TIMEOUT__"));
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(TurnTimeoutSeconds), ct);
+                Inbox.Writer.TryWrite(new TimerFired(seq, "__TURN_TIMEOUT__"));
+            }
+            catch (OperationCanceledException) { }
         });
     }
 
@@ -470,6 +541,26 @@ public sealed class Room
         if (s.State != ConnState.Connected) { SendError(s, msg, ErrorCodes.InvalidState, "Trạng thái kết nối hiện tại không thể thực hiện hành động"); return; }
         if (_engine == null) { SendError(s, msg, ErrorCodes.InternalError, "GameEngine chưa được gắn vào phòng"); return; }
 
+        // SEC-05: Chặn danh sách CardIds / TicketCodes rác vượt trần trước khi vào GameEngine
+        if (msg.Type == MessageTypes.ClaimRoute)
+        {
+            var cp = msg.ReadPayload<ClaimRoutePayload>();
+            if (cp?.CardIds is { Count: > ServerSecurityGuard.MaxCardIdsPerClaim })
+            {
+                SendError(s, msg, ErrorCodes.BadPayload, $"Số lượng thẻ tàu vượt quá giới hạn ({ServerSecurityGuard.MaxCardIdsPerClaim})");
+                return;
+            }
+        }
+        else if (msg.Type == MessageTypes.KeepTickets)
+        {
+            var kp = msg.ReadPayload<KeepTicketsPayload>();
+            if (kp?.TicketCodes is { Count: > ServerSecurityGuard.MaxTicketCodesPerKeep })
+            {
+                SendError(s, msg, ErrorCodes.BadPayload, $"Số lượng vé giữ lại vượt quá giới hạn ({ServerSecurityGuard.MaxTicketCodesPerKeep})");
+                return;
+            }
+        }
+
         var (ok, errCode, errText, stateDelta, gameEnded) = _engine.ApplyAction(s.PlayerId, msg, _members);
         if (!ok) { SendError(s, msg, errCode, errText); return; }
 
@@ -504,9 +595,9 @@ public sealed class Room
     void OnChat(Session s, Message msg)
     {
         if (Find(s.PlayerId) == null) return;
-        var text = msg.ReadPayload<ChatPayload>()?.Text?.Trim();
+        // SEC-06: Lọc sạch ký tự điều khiển / xuống dòng / định dạng ẩn và khóa trần 200 ký tự
+        var text = ServerSecurityGuard.SanitizeSingleLine(msg.ReadPayload<ChatPayload>()?.Text, Protocol.MaxChatLength);
         if (string.IsNullOrEmpty(text)) return;
-        if (text.Length > Protocol.MaxChatLength) text = text[..Protocol.MaxChatLength];
         Broadcast(Message.Create(MessageTypes.ChatMessage,
             new ChatMessagePayload(s.PlayerId, s.PlayerName, text, DateTime.UtcNow)));
     }
@@ -936,7 +1027,7 @@ public sealed class Room
         else
         {
             endedPayload = _engine is MatchGameEngine matchEngine
-                                ? new GameEndedPayload(matchEngine.GetFinalResults(), matchEngine.CreateSnapshotFor(null))
+                ? new GameEndedPayload(matchEngine.GetFinalResults(), matchEngine.CreateSnapshotFor(null))
                 : _engine?.CreateSnapshot();
         }
 
@@ -954,10 +1045,15 @@ public sealed class Room
         lock (_members) { _members.Clear(); }
 
         var seq = ++_endedTimerSeq;
+        var ct = _roomCts.Token;
         _ = Task.Run(async () =>
         {
-            await Task.Delay(TimeSpan.FromSeconds(EndedRetentionSeconds));
-            Inbox.Writer.TryWrite(new TimerFired(seq, "__ENDED__"));
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(EndedRetentionSeconds), ct);
+                Inbox.Writer.TryWrite(new TimerFired(seq, "__ENDED__"));
+            }
+            catch (OperationCanceledException) { }
         });
     }
 
@@ -1032,10 +1128,15 @@ public sealed class Room
     {
         var seq = ++_seqCounter;
         _timers[playerId] = new ActiveTimer(seq, kind);
+        var ct = _roomCts.Token;
         _ = Task.Run(async () =>
         {
-            await Task.Delay(TimeSpan.FromSeconds(seconds));
-            Inbox.Writer.TryWrite(new TimerFired(seq, playerId));
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(seconds), ct);
+                Inbox.Writer.TryWrite(new TimerFired(seq, playerId));
+            }
+            catch (OperationCanceledException) { }
         });
     }
 
@@ -1087,6 +1188,7 @@ public sealed class Room
         lock (_members) { _members.Clear(); }
         _timers.Clear();
         _manager.Remove(Code);
+        CancelRoomTimers();
         Inbox.Writer.TryComplete();
     }
 

@@ -47,6 +47,12 @@ public sealed class Dispatcher
             Reply(conn, null, ErrorCodes.BadMessage, "Thông điệp không hợp lệ");
             return;
         }
+        // SEC-05 & SEC-06: Chặn reqId quá dài (>64 ký tự) hoặc chứa ký tự điều khiển
+        if (!ServerSecurityGuard.IsValidReqId(msg.ReqId))
+        {
+            Reply(conn, null, ErrorCodes.BadMessage, "Mã reqId không hợp lệ");
+            return;
+        }
         if (msg.Version != Protocol.Version)
         {
             Reply(conn, msg.ReqId, ErrorCodes.UnsupportedVersion, $"Server dùng phiên bản giao thức {Protocol.Version}");
@@ -66,7 +72,8 @@ public sealed class Dispatcher
                 case MessageTypes.Ping: conn.Enqueue(Message.Create(MessageTypes.Pong, null, msg.ReqId).ToJson()); break;
                 case MessageTypes.Bye: conn.Close(); break;
                 default:
-                    _log.Warn(Tag, $"{conn.RemoteEndPoint} gửi {msg.Type} khi chưa đăng nhập -> từ chối");
+                    var safeUnauthType = ServerSecurityGuard.SanitizeSingleLine(msg.Type, 64);
+                    _log.Warn(Tag, $"{conn.RemoteEndPoint} gửi {safeUnauthType} khi chưa đăng nhập -> từ chối");
                     Reply(conn, msg.ReqId, ErrorCodes.AuthRequired, "Phải đăng nhập trước");
                     break;
             }
@@ -112,7 +119,8 @@ public sealed class Dispatcher
                 Forward(conn, session, msg);
                 break;
             default:
-                Reply(conn, msg.ReqId, ErrorCodes.UnknownType, $"Không hỗ trợ thông điệp {msg.Type}");
+                var safeUnknownType = ServerSecurityGuard.SanitizeSingleLine(msg.Type, 64);
+                Reply(conn, msg.ReqId, ErrorCodes.UnknownType, $"Không hỗ trợ thông điệp {safeUnknownType}");
                 break;
         }
     }
@@ -126,8 +134,9 @@ public sealed class Dispatcher
             !string.IsNullOrWhiteSpace(p.MapVersion) &&
             !string.Equals(p.MapVersion.Trim(), _serverMapVersion, StringComparison.OrdinalIgnoreCase))
         {
+            var safeVer = ServerSecurityGuard.SanitizeSingleLine(p.MapVersion, 32);
             Reply(conn, msg.ReqId, ErrorCodes.MapVersionMismatch,
-                $"Phiên bản bản đồ không khớp (Client: {p.MapVersion}, Server: {_serverMapVersion})");
+                $"Phiên bản bản đồ không khớp (Client: {safeVer}, Server: {_serverMapVersion})");
             return;
         }
 
@@ -167,10 +176,10 @@ public sealed class Dispatcher
             return;
         }
 
-        var name = p.PlayerName?.Trim();
-        if (string.IsNullOrEmpty(name) || name.Length > Protocol.MaxPlayerNameLength)
+        // SEC-05 & SEC-06: Chặn tên rỗng, quá 20 ký tự hoặc chứa ký tự điều khiển / định dạng ẩn
+        if (!ServerSecurityGuard.TryValidateUsername(p.PlayerName, out var name))
         {
-            Reply(conn, msg.ReqId, ErrorCodes.BadPayload, $"Tên người chơi dài 1–{Protocol.MaxPlayerNameLength} ký tự");
+            Reply(conn, msg.ReqId, ErrorCodes.BadPayload, $"Tên người chơi dài 1–{Protocol.MaxPlayerNameLength} ký tự và không chứa ký tự điều khiển");
             return;
         }
 
@@ -232,6 +241,8 @@ public sealed class Dispatcher
         _matchmaking.RemovePlayer(session.PlayerId);
         var code = msg.ReadPayload<JoinRoomPayload>()?.RoomCode?.Trim();
         if (string.IsNullOrEmpty(code)) { Reply(conn, msg.ReqId, ErrorCodes.BadPayload, "Thiếu roomCode"); return; }
+        // SEC-05: Bắt buộc mã phòng gồm đúng 6 chữ số ASCII
+        if (!ServerSecurityGuard.IsValidRoomCode(code)) { Reply(conn, msg.ReqId, ErrorCodes.BadPayload, "Mã phòng phải gồm đúng 6 chữ số"); return; }
         if (_rooms.FindByPlayer(session.PlayerId) != null)
         {
             Reply(conn, msg.ReqId, ErrorCodes.AlreadyInRoom, "Bạn đang ở trong một phòng");
