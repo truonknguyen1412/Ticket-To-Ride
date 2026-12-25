@@ -35,6 +35,7 @@ switch (args[0])
     case "match": await MatchScenario(args); break;
     case "map": MapScenario(args); break;
     case "net8": failed += await TicketToRide.TestClient.NetworkStage8Scenario.RunAsync(args); break;
+    case "sec9": failed += await TicketToRide.TestClient.SecurityStage9Scenario.RunAsync(args); break;
     default: Usage(); return;
 }
 
@@ -970,6 +971,7 @@ void Usage()
     Console.WriteLine("  rooms     [host] [port]  (server phải chạy với --dev)");
     Console.WriteLine("  multiroom [host] [port]  (kiểm thử 2 phòng / 4 client chạy song song, server chạy với --dev)");
     Console.WriteLine("  match     [host] [port]  (1 ván 2 người qua server: kiểm tra lượt, rút bài, bỏ cuộc; server chạy với --dev)");
-    Console.WriteLine("  net8      [host] [port]  (kiểm thử mạng Giai đoạn 8 Task 8.2: 14 ca NET-01..NET-14; server chạy với --dev)");
+    Console.WriteLine("  net8      [host] [port]  (kiểm thử mạng Giai đoạn 8 Task 8.2: 17 ca NET-01..NET-14; server chạy với --dev)");
+    Console.WriteLine("  sec9      [host] [port]  (kiểm thử bảo mật Giai đoạn 9 Task 9.2: 15 ca SEC9-01..SEC9-15; server chạy với --dev)");
     Console.WriteLine("  map       [đường_dẫn_map.json]");
 }

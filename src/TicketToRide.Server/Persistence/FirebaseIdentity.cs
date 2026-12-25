@@ -67,9 +67,10 @@ public sealed class FirebaseIdentityProvider : IIdentityProvider
         {
             return IdentityOutcome.Failure(ErrorCodes.AuthUnavailable, "Firebase không phản hồi (quá 10 giây)");
         }
-        catch (HttpRequestException ex)
+        catch (HttpRequestException)
         {
-            return IdentityOutcome.Failure(ErrorCodes.AuthUnavailable, $"Server không gọi được Firebase: {ex.Message}");
+            // SEC-08: Không trả thẳng ex.Message (có thể lộ lỗi mạng/DNS/TLS nội bộ) về client
+            return IdentityOutcome.Failure(ErrorCodes.AuthUnavailable, "Server tạm thời không kết nối được tới dịch vụ xác thực Firebase. Vui lòng thử lại sau.");
         }
         catch (JsonException)
         {
@@ -100,16 +101,17 @@ public sealed class FirebaseIdentityProvider : IIdentityProvider
                 "TOO_MANY_ATTEMPTS_TRY_LATER" or "RESET_PASSWORD_EXCEED_LIMIT"
                     => IdentityOutcome.Failure(ErrorCodes.TooManyAttempts, "Gửi quá nhiều lần, vui lòng đợi ít phút."),
                 _ when IsKeyError(code) => IdentityOutcome.Failure(ErrorCodes.AuthUnavailable, "Firebase API key của server không hợp lệ"),
-                _ => IdentityOutcome.Failure(ErrorCodes.AuthUnavailable, $"Firebase từ chối yêu cầu: {code}"),
+                _ => IdentityOutcome.Failure(ErrorCodes.AuthUnavailable, $"Firebase từ chối yêu cầu: {ServerSecurityGuard.SanitizeSingleLine(code, 64)}"),
             };
         }
         catch (TaskCanceledException)
         {
             return IdentityOutcome.Failure(ErrorCodes.AuthUnavailable, "Firebase không phản hồi (quá 10 giây)");
         }
-        catch (HttpRequestException ex)
+        catch (HttpRequestException)
         {
-            return IdentityOutcome.Failure(ErrorCodes.AuthUnavailable, $"Server không gọi được Firebase: {ex.Message}");
+            // SEC-08: Không trả thẳng ex.Message (có thể lộ lỗi mạng/DNS/TLS nội bộ) về client
+            return IdentityOutcome.Failure(ErrorCodes.AuthUnavailable, "Server tạm thời không kết nối được tới dịch vụ xác thực Firebase. Vui lòng thử lại sau.");
         }
     }
 
@@ -121,7 +123,7 @@ public sealed class FirebaseIdentityProvider : IIdentityProvider
         "USER_NOT_FOUND" => IdentityOutcome.Failure(ErrorCodes.TokenInvalid, "Tài khoản không tồn tại trên Firebase"),
         "USER_DISABLED" => IdentityOutcome.Failure(ErrorCodes.TokenInvalid, "Tài khoản đã bị vô hiệu hóa"),
         _ when IsKeyError(code) => IdentityOutcome.Failure(ErrorCodes.AuthUnavailable, "Firebase API key của server không hợp lệ"),
-        _ => IdentityOutcome.Failure(ErrorCodes.TokenInvalid, $"Firebase từ chối idToken: {code}"),
+        _ => IdentityOutcome.Failure(ErrorCodes.TokenInvalid, $"Firebase từ chối idToken: {ServerSecurityGuard.SanitizeSingleLine(code, 64)}"),
     };
 
     static bool IsKeyError(string code) =>

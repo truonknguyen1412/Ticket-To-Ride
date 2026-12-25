@@ -37,6 +37,17 @@ public sealed class AuthService
         _matchmaking = matchmaking;
     }
 
+    /// <summary>Dọn các mục hết thời gian chờ quên mật khẩu để tránh rò RAM (SEC-08).</summary>
+    public void PurgeForgotCooldown()
+    {
+        var now = DateTime.UtcNow;
+        foreach (var kv in _forgotAt)
+        {
+            if ((now - kv.Value).TotalSeconds >= Protocol.ForgotCooldownSeconds)
+                _forgotAt.TryRemove(new KeyValuePair<string, DateTime>(kv.Key, kv.Value));
+        }
+    }
+
     // ------------------------------------------------------------ đăng ký
 
     public async Task OnRegisterAsync(Connection conn, Message msg)
@@ -44,10 +55,9 @@ public sealed class AuthService
         _log.Info(TagReg, $"{conn.RemoteEndPoint} gửi yêu cầu đăng ký");
         var p = msg.ReadPayload<AuthRegisterPayload>();
 
-        var username = p?.Username?.Trim();
-        if (string.IsNullOrEmpty(username) || username.Length > Protocol.MaxPlayerNameLength)
+        if (!ServerSecurityGuard.TryValidateUsername(p?.Username, out var username))
         {
-            Fail(conn, msg, TagReg, ErrorCodes.BadPayload, $"Tên hiển thị dài 1–{Protocol.MaxPlayerNameLength} ký tự");
+            Fail(conn, msg, TagReg, ErrorCodes.BadPayload, $"Tên hiển thị dài 1–{Protocol.MaxPlayerNameLength} ký tự và không chứa ký tự điều khiển");
             return;
         }
         try
@@ -89,14 +99,15 @@ public sealed class AuthService
         SendWelcome(conn, msg, session, activeRoom);
         _log.Ok(TagReg, $"Đăng ký thành công: \"{account.Username}\" <{account.Email}>, tự đăng nhập, token {ServerLogger.Mask(session.ResumeToken)}");
     }
+
     // ------------------------------------------------------------ kiểm tra trùng tên (trước khi tạo Firebase)
 
     public async Task OnCheckUsernameAsync(Connection conn, Message msg)
     {
-        var name = msg.ReadPayload<CheckUsernamePayload>()?.Username?.Trim();
-        if (string.IsNullOrEmpty(name) || name.Length > Protocol.MaxPlayerNameLength)
+        var raw = msg.ReadPayload<CheckUsernamePayload>()?.Username;
+        if (!ServerSecurityGuard.TryValidateUsername(raw, out var name))
         {
-            Fail(conn, msg, TagReg, ErrorCodes.BadPayload, $"Tên hiển thị dài 1–{Protocol.MaxPlayerNameLength} ký tự", countFailure: false);
+            Fail(conn, msg, TagReg, ErrorCodes.BadPayload, $"Tên hiển thị dài 1–{Protocol.MaxPlayerNameLength} ký tự và không chứa ký tự điều khiển", countFailure: false);
             return;
         }
         try
@@ -114,6 +125,7 @@ public sealed class AuthService
         }
         conn.Enqueue(Message.Create(MessageTypes.Ack, new AuthAckPayload("Tên hợp lệ"), msg.ReqId).ToJson());
     }
+
     // ------------------------------------------------------------ đăng nhập
 
     public async Task OnLoginAsync(Connection conn, Message msg)
@@ -151,7 +163,7 @@ public sealed class AuthService
         _log.Info(TagForgot, $"{conn.RemoteEndPoint} gửi yêu cầu đặt lại mật khẩu");
         var email = msg.ReadPayload<AuthForgotPayload>()?.Email?.Trim();
 
-        if (!IsValidEmail(email))
+        if (ServerSecurityGuard.HasControlOrFormatChars(email) || !IsValidEmail(email))
         {
             Fail(conn, msg, TagForgot, ErrorCodes.EmailInvalid, "Định dạng email không hợp lệ");
             return;
@@ -252,9 +264,9 @@ public sealed class AuthService
 
     async Task<IdentityUser?> VerifyAsync(Connection conn, Message msg, string tag, string? idToken)
     {
-        if (string.IsNullOrWhiteSpace(idToken))
+        if (!ServerSecurityGuard.IsValidIdToken(idToken))
         {
-            Fail(conn, msg, tag, ErrorCodes.BadPayload, "Thiếu idToken");
+            Fail(conn, msg, tag, ErrorCodes.BadPayload, "idToken không hợp lệ hoặc vượt quá kích thước cho phép");
             return null;
         }
         if (_idp == null)
@@ -263,8 +275,9 @@ public sealed class AuthService
             return null;
         }
 
-        _log.Step(tag, $"Xác minh idToken Firebase {ServerLogger.Mask(idToken)} ...");
-        var r = await _idp.VerifyIdTokenAsync(idToken, CancellationToken.None);
+        var token = idToken!;
+        _log.Step(tag, $"Xác minh idToken Firebase {ServerLogger.Mask(token)} ...");
+        var r = await _idp.VerifyIdTokenAsync(token, CancellationToken.None);
         if (!r.Ok || r.User == null)
         {
             Fail(conn, msg, tag, r.Code, r.Message, countFailure: r.Code != ErrorCodes.AuthUnavailable);
@@ -353,10 +366,11 @@ public sealed class AuthService
 
     static string PickName(IdentityUser u)
     {
-        var name = !string.IsNullOrWhiteSpace(u.DisplayName) ? u.DisplayName.Trim()
-                 : u.Email.Contains('@') ? u.Email.Split('@')[0]
-                 : "Player";
-        return name.Length > Protocol.MaxPlayerNameLength ? name[..Protocol.MaxPlayerNameLength] : name;
+        var raw = !string.IsNullOrWhiteSpace(u.DisplayName) ? u.DisplayName
+                : u.Email.Contains('@') ? u.Email.Split('@')[0]
+                : "Player";
+        var safe = ServerSecurityGuard.SanitizeSingleLine(raw, Protocol.MaxPlayerNameLength);
+        return string.IsNullOrEmpty(safe) ? "Player" : safe;
     }
 
     static bool IsValidEmail(string? email)

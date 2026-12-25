@@ -15,10 +15,16 @@ public sealed class GameServer
     readonly RoomManager _rooms;
     readonly MatchmakingService _matchmaking;
     readonly AccountStore _accounts;
+    readonly AuthService _auth;
     readonly Dispatcher _dispatcher;
     readonly ConcurrentDictionary<Guid, Connection> _connections = new();
+
     TcpListener? _listener;
     CancellationTokenSource? _cts;
+    Task? _acceptTask;
+    Task? _watchdogTask;
+    Task? _matchmakingTask;
+    int _activeConnections;
 
     public GameServer(ServerOptions options, ServerLogger log)
     {
@@ -31,9 +37,9 @@ public sealed class GameServer
         _matchmaking = new MatchmakingService(_rooms, log);
 
         IIdentityProvider? idp = options.FirebaseApiKey != null ? new FirebaseIdentityProvider(options.FirebaseApiKey) : null;
-        var auth = new AuthService(_sessions, _rooms, _accounts, idp, log, _matchmaking);
+        _auth = new AuthService(_sessions, _rooms, _accounts, idp, log, _matchmaking);
         var friends = new FriendService(_sessions, _rooms, _accounts, log);
-        _dispatcher = new Dispatcher(_sessions, _rooms, auth, friends, _matchmaking, options, log);
+        _dispatcher = new Dispatcher(_sessions, _rooms, _auth, friends, _matchmaking, options, log);
     }
 
     public void Start()
@@ -44,7 +50,7 @@ public sealed class GameServer
         _listener = new TcpListener(IPAddress.Any, _options.Port);
         _listener.Start();
 
-        _log.Ok("HE THONG", $"Server lắng nghe cổng {_options.Port}");
+        _log.Ok("HE THONG", $"Server lắng nghe cổng {_options.Port} (trần {ServerSecurityGuard.MaxConnections} kết nối TCP)");
         try
         {
             _accounts.Initialize();
@@ -64,17 +70,45 @@ public sealed class GameServer
         if (_options.AllowAnonymous)
             _log.Warn("HE THONG", "Chế độ --dev: cho phép HELLO chỉ bằng tên, KHÔNG xác thực. Đừng dùng khi chạy thật.");
 
-        _ = AcceptLoopAsync(_listener, _cts.Token);
-        _ = WatchdogLoopAsync(_cts.Token);
-        _ = MatchmakingLoopAsync(_cts.Token);
+        var ct = _cts.Token;
+        _acceptTask = AcceptLoopAsync(_listener, ct);
+        _watchdogTask = WatchdogLoopAsync(ct);
+        _matchmakingTask = MatchmakingLoopAsync(ct);
     }
 
     public void Stop()
     {
-        _cts?.Cancel();
+        var cts = Interlocked.Exchange(ref _cts, null);
+        try { cts?.Cancel(); } catch { }
+
         _listener?.Stop();
         _listener = null;
-        foreach (var c in _connections.Values) c.Close();
+
+        // SEC-07: Hủy timer và đóng sạch kênh Inbox của tất cả phòng đang quản lý
+        _rooms.ShutdownAllRooms();
+
+        foreach (var c in _connections.Values)
+            c.Close();
+
+        var pending = new[] { _acceptTask, _watchdogTask, _matchmakingTask }
+            .Where(t => t != null)
+            .Cast<Task>()
+            .ToArray();
+
+        if (pending.Length > 0)
+        {
+            try
+            {
+                if (Task.WhenAll(pending).Wait(TimeSpan.FromSeconds(2)))
+                    cts?.Dispose();
+            }
+            catch { }
+        }
+        else
+        {
+            cts?.Dispose();
+        }
+
         _log.Info("HE THONG", "Server đã dừng");
     }
 
@@ -95,7 +129,7 @@ public sealed class GameServer
 
             case "/rooms":
                 var list = _rooms.GetAllRoomsSnapshot();
-                _log.Info("LENH", $"Tổng số phòng đang quản lý: {list.Count} | Kết nối TCP: {_connections.Count} | Phiên online: {_sessions.Count}");
+                _log.Info("LENH", $"Tổng số phòng đang quản lý: {list.Count} | Kết nối TCP: {_connections.Count}/{ServerSecurityGuard.MaxConnections} | Phiên online: {_sessions.Count}");
                 foreach (var r in list)
                     _log.Info("LENH", $"  - Phòng {r.Code} | Trạng thái: {r.Status} | Người chơi: {r.MemberCount}/{Protocol.MaxPlayers} | StateVer: {r.StateVersion}");
                 break;
@@ -108,7 +142,7 @@ public sealed class GameServer
                 }
                 else
                 {
-                    _log.WatchRoomCode = parts[1].Trim();
+                    _log.WatchRoomCode = ServerSecurityGuard.SanitizeSingleLine(parts[1], 16);
                     _log.Ok("LENH", $"Chỉ hiển thị log chi tiết của phòng {_log.WatchRoomCode} (vẫn hiện Warn/Error toàn cục).");
                 }
                 break;
@@ -134,7 +168,7 @@ public sealed class GameServer
                 return false;
 
             default:
-                _log.Warn("LENH", $"Không nhận diện được lệnh '{parts[0]}'. Gõ /help để xem hướng dẫn.");
+                _log.Warn("LENH", $"Không nhận diện được lệnh '{ServerSecurityGuard.SanitizeSingleLine(parts[0], 32)}'. Gõ /help để xem hướng dẫn.");
                 break;
         }
         return true;
@@ -150,23 +184,42 @@ public sealed class GameServer
             catch (ObjectDisposedException) { break; }
             catch (SocketException) { break; }
 
+            // SEC-02: Chặn vượt trần tổng kết nối TCP nguyên tử
+            int count = Interlocked.Increment(ref _activeConnections);
+            if (count > ServerSecurityGuard.MaxConnections)
+            {
+                Interlocked.Decrement(ref _activeConnections);
+                _log.Warn("KET NOI", $"Đạt trần {ServerSecurityGuard.MaxConnections} kết nối TCP -> từ chối {tcp.Client.RemoteEndPoint}");
+                try { tcp.Close(); } catch { }
+                continue;
+            }
+
             _ = HandleClientAsync(tcp, ct);
         }
     }
 
     async Task HandleClientAsync(TcpClient tcp, CancellationToken ct)
     {
-        tcp.NoDelay = true;
-        var conn = new Connection(tcp);
-        _connections[conn.Id] = conn;
+        Connection? conn = null;
         try
         {
+            tcp.NoDelay = true;
+            conn = new Connection(tcp);
+            _connections[conn.Id] = conn;
             await conn.RunAsync(_dispatcher.Handle, ct);
+        }
+        catch (Exception)
+        {
+            try { tcp.Close(); } catch { }
         }
         finally
         {
-            _connections.TryRemove(conn.Id, out _);
-            OnClosed(conn);
+            if (conn != null)
+            {
+                _connections.TryRemove(conn.Id, out _);
+                OnClosed(conn);
+            }
+            Interlocked.Decrement(ref _activeConnections);
         }
     }
 
@@ -191,7 +244,7 @@ public sealed class GameServer
         room.Inbox.Writer.TryWrite(new ConnectionLost(s.PlayerId));
     }
 
-    /// <summary>45 giây không có khung hợp lệ thì đóng kết nối (mục 4). Cũng dọn token hết hạn.</summary>
+    /// <summary>45 giây không có khung hợp lệ thì đóng kết nối (mục 4). Cũng dọn token & cooldown quên mật khẩu hết hạn.</summary>
     async Task WatchdogLoopAsync(CancellationToken ct)
     {
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(5));
@@ -209,6 +262,7 @@ public sealed class GameServer
                     }
                 }
                 _sessions.PurgeExpired();
+                _auth.PurgeForgotCooldown(); // SEC-08: dọn các mục hết cooldown 60s
             }
         }
         catch (OperationCanceledException) { }
