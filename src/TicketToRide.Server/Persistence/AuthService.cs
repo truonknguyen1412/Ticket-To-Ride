@@ -19,6 +19,7 @@ public sealed class AuthService
     const string TagLogout = "DANG XUAT";
     const string TagProfile = "HO SO";
 
+    readonly object _establishLock = new();
     readonly SessionManager _sessions;
     readonly RoomManager _rooms;
     readonly AccountStore _accounts;
@@ -95,8 +96,20 @@ public sealed class AuthService
         _log.Step(TagReg, $"Đã lưu hồ sơ vào SQL Server (bảng Accounts): \"{account.Username}\" <{account.Email}> uid={user.Uid}");
 
         var (session, activeRoom) = Establish(conn, account);
+        if (session == null)
+        {
+            _log.Warn(TagReg, $"{conn.RemoteEndPoint} đã ngắt kết nối trước khi hoàn tất đăng ký");
+            return;
+        }
         conn.AuthFailures = 0;
+        if (_matchmaking != null)
+            await _matchmaking.OnUserLoggedInAsync(account.AccountId, session);
+        if (conn.IsClosed || !ReferenceEquals(session.Conn, conn))
+            return;
+
         SendWelcome(conn, msg, session, activeRoom);
+        if (activeRoom != null)
+            activeRoom.Inbox.Writer.TryWrite(new ConnectionRestored(session.PlayerId));
         _log.Ok(TagReg, $"Đăng ký thành công: \"{account.Username}\" <{account.Email}>, tự đăng nhập, token {ServerLogger.Mask(session.ResumeToken)}");
     }
 
@@ -151,8 +164,20 @@ public sealed class AuthService
             _log.Warn(TagLogin, $"uid={user.Uid} chưa có hồ sơ trên server (tạo trực tiếp ở Firebase) -> tự tạo hồ sơ \"{account.Username}\"");
 
         var (session, activeRoom) = Establish(conn, account);
+        if (session == null)
+        {
+            _log.Warn(TagLogin, $"{conn.RemoteEndPoint} đã ngắt kết nối trước khi hoàn tất đăng nhập");
+            return;
+        }
         conn.AuthFailures = 0;
+        if (_matchmaking != null)
+            await _matchmaking.OnUserLoggedInAsync(account.AccountId, session);
+        if (conn.IsClosed || !ReferenceEquals(session.Conn, conn))
+            return;
+
         SendWelcome(conn, msg, session, activeRoom);
+        if (activeRoom != null)
+            activeRoom.Inbox.Writer.TryWrite(new ConnectionRestored(session.PlayerId));
         _log.Ok(TagLogin, $"Đăng nhập thành công: \"{account.Username}\" <{account.Email}>, lần thứ {account.LoginCount}, token {ServerLogger.Mask(session.ResumeToken)}");
     }
 
@@ -206,8 +231,12 @@ public sealed class AuthService
         _log.Info(TagLogout, $"{conn.RemoteEndPoint} yêu cầu đăng xuất: \"{session.PlayerName}\" (playerId {session.PlayerId[..8]})");
 
         _matchmaking?.RemovePlayer(session.PlayerId);
-
         var room = _rooms.FindByPlayer(session.PlayerId);
+
+        session.Conn = null;
+        conn.Session = null;
+        _matchmaking?.OnUserDisconnected(session);
+
         if (room != null)
         {
             _log.Step(TagLogout, $"Đang ở phòng {room.Code} ({room.Status}) -> báo phòng xử lý rời phòng/rời ván");
@@ -215,8 +244,6 @@ public sealed class AuthService
         }
 
         _sessions.Remove(session, "người chơi đăng xuất");
-        session.Conn = null;
-        conn.Session = null;
 
         conn.Enqueue(Message.Create(MessageTypes.Ack, new AuthAckPayload("Đã đăng xuất, token đã bị thu hồi"), msg.ReqId).ToJson());
         _log.Ok(TagLogout, $"Đăng xuất thành công: \"{session.PlayerName}\". Số phiên còn lại: {_sessions.Count}");
@@ -226,7 +253,7 @@ public sealed class AuthService
 
     public async Task OnGetProfileAsync(Connection conn, Session session, Message msg)
     {
-        if (string.IsNullOrWhiteSpace(session.AccountId))
+        if (session.DbAccountId == null && string.IsNullOrWhiteSpace(session.AccountId))
         {
             conn.Enqueue(Message.Create(MessageTypes.Error,
                 new ErrorPayload(ErrorCodes.ProfileUnavailable, "Tài khoản khách không có hồ sơ lưu trữ."), msg.ReqId).ToJson());
@@ -235,9 +262,11 @@ public sealed class AuthService
 
         try
         {
-            AccountRecord? account = Guid.TryParse(session.AccountId, out var accGuid)
-                ? await _accounts.FindByAccountIdAsync(accGuid)
-                : await _accounts.FindByUidAsync(session.AccountId);
+            AccountRecord? account = session.DbAccountId is Guid dbGuid
+                ? await _accounts.FindByAccountIdAsync(dbGuid)
+                : Guid.TryParse(session.AccountId, out var accGuid)
+                    ? await _accounts.FindByAccountIdAsync(accGuid)
+                    : await _accounts.FindByUidAsync(session.AccountId!);
 
             if (account == null)
             {
@@ -296,38 +325,83 @@ public sealed class AuthService
         return u;
     }
 
-    /// <summary>Gắn kết nối vào phiên của tài khoản: tái sử dụng (xoay token, đá kết nối cũ) hoặc cấp phiên mới.</summary>
-    (Session Session, Room? ActiveRoom) Establish(Connection conn, AccountRecord account)
+    /// <summary>Gắn kết nối vào phiên của tài khoản một cách nguyên tử: tái sử dụng phiên chính, đá sạch MỌI kết nối/phiên trùng theo UID hoặc DbAccountId.</summary>
+    (Session? Session, Room? ActiveRoom) Establish(Connection conn, AccountRecord account)
     {
-        var existing = _sessions.FindByAccount(account.Uid);
-        if (existing == null)
+        Session primary;
+        Room? activeRoom;
+        var toKick = new HashSet<Connection>();
+        var duplicateSessions = new List<(Session Sess, Room? Room)>();
+
+        lock (_establishLock)
         {
-            var created = _sessions.Create(account.Username, account.Uid, account.Email, account.AccountId, account.RankPoints);
-            created.Conn = conn;
-            conn.Session = created;
-            return (created, null);
+            if (conn.IsClosed)
+                return (null, null);
+
+            var matches = _sessions.FindAllByAccountOrDbAccount(account.Uid, account.AccountId);
+            if (matches.Count == 0)
+            {
+                var created = _sessions.Create(account.Username, account.Uid, account.Email, account.AccountId, account.RankPoints);
+                created.Conn = conn;
+                conn.Session = created;
+                return (created, null);
+            }
+
+            primary = matches.FirstOrDefault(s => _rooms.FindByPlayer(s.PlayerId) != null) ?? matches[0];
+            activeRoom = _rooms.FindByPlayer(primary.PlayerId);
+
+            foreach (var dup in matches)
+            {
+                if (ReferenceEquals(dup, primary)) continue;
+                var dupRoom = _rooms.FindByPlayer(dup.PlayerId);
+                var dupConn = dup.Conn;
+                if (dupConn != null && !ReferenceEquals(dupConn, conn))
+                {
+                    dupConn.Session = null;
+                    toKick.Add(dupConn);
+                }
+                dup.Conn = null;
+                _sessions.Remove(dup, "phát hiện phiên trùng khi đăng nhập lại");
+                duplicateSessions.Add((dup, dupRoom));
+            }
+
+            var old = primary.Conn;
+            _sessions.Rotate(primary);
+            primary.RankPoints = account.RankPoints;
+            primary.Conn = conn;
+            if (activeRoom == null)
+                primary.State = ConnState.Connected;
+            conn.Session = primary;
+
+            if (old != null && !ReferenceEquals(old, conn))
+            {
+                old.Session = null;
+                toKick.Add(old);
+            }
         }
 
-        var old = existing.Conn;
-        _sessions.Rotate(existing);
-        existing.RankPoints = account.RankPoints;
-        existing.Conn = conn;
-        existing.State = ConnState.Connected;
-        conn.Session = existing;
-
-        if (old != null && !ReferenceEquals(old, conn))
+        _matchmaking?.RemovePlayer(primary.PlayerId);
+        foreach (var (dup, dupRoom) in duplicateSessions)
         {
-            _log.Warn(TagLogin, $"\"{existing.PlayerName}\" đăng nhập ở nơi khác -> ngắt kết nối cũ {old.RemoteEndPoint}");
-            old.Session = null;
-            old.Enqueue(Message.Create(MessageTypes.Error,
-                new ErrorPayload(ErrorCodes.SessionReplaced, "Tài khoản đã được đăng nhập trên một thiết bị khác."), null).ToJson());
-            _ = Task.Delay(300).ContinueWith(_ => old.Close(), TaskScheduler.Default);
+            _matchmaking?.RemovePlayer(dup.PlayerId);
+            dupRoom?.Inbox.Writer.TryWrite(new MemberLoggedOut(dup.PlayerId));
         }
 
-        var activeRoom = _rooms.FindByPlayer(existing.PlayerId);
-        activeRoom?.SendCurrentStateTo(existing);
+        if (toKick.Count > 0)
+        {
+            var kickJson = Message.Create(
+                MessageTypes.Error,
+                new ErrorPayload(ErrorCodes.SessionReplaced, "Tài khoản đã được đăng nhập trên một thiết bị khác."),
+                null).ToJson();
 
-        return (existing, activeRoom);
+            foreach (var oldConn in toKick)
+            {
+                _log.Warn(TagLogin, $"\"{primary.PlayerName}\" đăng nhập ở nơi khác -> ngắt kết nối cũ {oldConn.RemoteEndPoint}");
+                oldConn.EnqueueAndClose(kickJson);
+            }
+        }
+
+        return (primary, activeRoom);
     }
 
     static void SendWelcome(Connection conn, Message req, Session s, Room? activeRoom) =>
@@ -352,7 +426,7 @@ public sealed class AuthService
         if (conn.AuthFailures >= Protocol.MaxAuthFailures)
         {
             _log.Warn(tag, $"{conn.RemoteEndPoint} thất bại {conn.AuthFailures} lần liên tiếp -> đóng kết nối");
-            _ = Task.Delay(300).ContinueWith(_ => conn.Close(), TaskScheduler.Default);
+            conn.FlushAndClose();
         }
     }
 

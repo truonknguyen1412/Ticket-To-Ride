@@ -28,8 +28,11 @@ public sealed partial class GameForm : Form
     bool _endedDialogShowing;
     bool _botLoopRunning;
     bool _voluntaryLeftMatch;
+    bool _leavingMatch;
     bool _disconnectedClosing;
+    bool _sessionReplaced;
     public bool ExitApplicationForReconnect { get; private set; }
+    public bool LeftMatchVoluntarily => _voluntaryLeftMatch;
     RichTextBox _chatLog = null!;
     TextBox _chatInput = null!;
     Font _chatBold = null!;
@@ -450,6 +453,12 @@ public sealed partial class GameForm : Form
 
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
+        if (_leavingMatch && !_sessionReplaced && e.CloseReason == CloseReason.UserClosing)
+        {
+            e.Cancel = true;
+            return;
+        }
+
         if (e.CloseReason == CloseReason.UserClosing && !_endedDialogShowing && !_voluntaryLeftMatch && !_disconnectedClosing)
         {
             if (_isOffline)
@@ -490,7 +499,9 @@ public sealed partial class GameForm : Form
                     _voluntaryLeftMatch = true;
                     if (_client != null)
                     {
-                        try { _ = _client.LeaveRoomAsync(); } catch { }
+                        e.Cancel = true;
+                        _ = FinishLeaveAndCloseAsync();
+                        return;
                     }
                 }
             }
@@ -780,7 +791,7 @@ public sealed partial class GameForm : Form
 
     void OnOnlineSnapshotReceived(JsonElement snap)
     {
-        if (IsDisposed) return;
+        if (_voluntaryLeftMatch || _sessionReplaced || IsDisposed) return;
         if (InvokeRequired)
         {
             var clone = snap.Clone();
@@ -840,15 +851,20 @@ public sealed partial class GameForm : Form
         {
             PromptSelectTickets(myPending, isInitial: isSetup, async codes =>
             {
+                if (_voluntaryLeftMatch || _sessionReplaced || IsDisposed) return;
                 try { await _client.KeepTicketsAsync(codes); }
-                catch (Exception ex) { GameDialogs.Alert(this, "Lỗi chọn vé", ex.Message); }
+                catch (Exception ex)
+                {
+                    if (!_voluntaryLeftMatch && !_sessionReplaced && !IsDisposed)
+                        GameDialogs.Alert(this, "Lỗi chọn vé", ex.Message);
+                }
             });
         }
     }
 
     void OnOnlineGameEnded(JsonElement? payload)
     {
-        if (_voluntaryLeftMatch) return;
+        if (_voluntaryLeftMatch || _sessionReplaced) return;
         if (_endedDialogShowing || IsDisposed) return;
         if (InvokeRequired)
         {
@@ -879,8 +895,7 @@ public sealed partial class GameForm : Form
 
     void OnOnlineDisconnected(string reason)
     {
-        if (_voluntaryLeftMatch) return;
-        if (IsDisposed) return;
+        if (_voluntaryLeftMatch || _sessionReplaced || IsDisposed) return;
         if (InvokeRequired)
         {
             BeginInvoke(() => OnOnlineDisconnected(reason));
@@ -1007,10 +1022,25 @@ public sealed partial class GameForm : Form
 
     void OnClientMessageReceived(TicketToRide.Shared.Net.Message msg)
     {
-        if (IsDisposed || msg.Type != MessageTypes.ChatMessage) return;
+        if (IsDisposed) return;
+        if (msg.Type != MessageTypes.ChatMessage && msg.Type != MessageTypes.Error) return;
         if (InvokeRequired)
         {
             BeginInvoke(() => OnClientMessageReceived(msg));
+            return;
+        }
+
+        if (msg.Type == MessageTypes.Error)
+        {
+            var err = msg.ReadPayload<ErrorPayload>();
+            if (err?.Code == ErrorCodes.SessionReplaced)
+            {
+                _disconnectedClosing = true;
+                _sessionReplaced = true;
+                _turnCountdownTimer.Stop();
+                _glowTimer.Stop();
+                Close();
+            }
             return;
         }
 
@@ -1147,27 +1177,48 @@ public sealed partial class GameForm : Form
 
     async Task LeaveMatchAsync()
     {
+        if (_leavingMatch || _voluntaryLeftMatch) return;
         if (!GameDialogs.Confirm(this, "Rời trận đấu",
             "Bạn có chắc muốn rời khỏi trận đấu này?\nRời giữa ván sẽ được tính là bỏ cuộc.",
             "Rời trận", "Ở lại bàn cờ", danger: true))
             return;
 
         _voluntaryLeftMatch = true;
+        await FinishLeaveAndCloseAsync();
+    }
+
+    async Task FinishLeaveAndCloseAsync()
+    {
+        if (_leavingMatch || IsDisposed) return;
+        _leavingMatch = true;
         _btnLeave.Enabled = false;
+        _turnCountdownTimer.Stop();
+        _glowTimer.Stop();
         _lblStatus.Text = "Đang rời trận...";
 
-        if (!_isOffline && _client != null)
+        try
         {
-            var c = _client;
-            _ = Task.Run(async () =>
+            if (!_isOffline && _client != null)
             {
-                try { await Task.WhenAny(c.LeaveRoomAsync(), Task.Delay(3000)); } catch { }
-            });
+                try
+                {
+                    var leaveTask = _client.LeaveRoomAsync();
+                    _ = leaveTask.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                    await leaveTask.WaitAsync(TimeSpan.FromSeconds(3));
+                }
+                catch { }
+            }
+        }
+        finally
+        {
+            _leavingMatch = false;
         }
 
-        DialogResult = DialogResult.Cancel;
-        BeginInvoke(new Action(Close));
-        await Task.CompletedTask;
+        if (!IsDisposed)
+        {
+            DialogResult = DialogResult.Cancel;
+            Close();
+        }
     }
 
     // =========================================================================
@@ -1782,7 +1833,7 @@ public sealed partial class GameForm : Form
 
     void PromptSelectTickets(List<DestinationTicket> pending, bool isInitial, Action<List<string>> onConfirm)
     {
-        if (_voluntaryLeftMatch || IsDisposed) return;
+        if (_voluntaryLeftMatch || _sessionReplaced || IsDisposed) return;
         _ticketDialogShowing = true;
         string CityName(string code) => _map.Cities.FirstOrDefault(c => c.CityCode == code)?.Name ?? code;
 

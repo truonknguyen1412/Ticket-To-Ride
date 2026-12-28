@@ -34,7 +34,7 @@ public sealed class GameServer
         _accounts = new AccountStore(options.SqlConnectionString);
         _matchPersistence = new SqlMatchPersistence(_accounts, options.SqlConnectionString, log);
         _rooms = new RoomManager(_sessions, _matchPersistence, log);
-        _matchmaking = new MatchmakingService(_rooms, log);
+        _matchmaking = new MatchmakingService(_rooms, log, _accounts);
 
         IIdentityProvider? idp = options.FirebaseApiKey != null ? new FirebaseIdentityProvider(options.FirebaseApiKey) : null;
         _auth = new AuthService(_sessions, _rooms, _accounts, idp, log, _matchmaking);
@@ -231,6 +231,7 @@ public sealed class GameServer
         if (!ReferenceEquals(s.Conn, conn)) return;         // đã nối lại bằng kết nối khác
 
         _matchmaking.RemovePlayer(s.PlayerId);
+        _matchmaking.OnUserDisconnected(s);
         s.Conn = null;
         var room = _rooms.FindByPlayer(s.PlayerId);
         if (room == null)
@@ -270,7 +271,9 @@ public sealed class GameServer
 
     async Task MatchmakingLoopAsync(CancellationToken ct)
     {
-        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+        // Quét mỗi 200ms để đồng hồ hiển thị & thời điểm nổ trận bám sát thời gian thực
+        // (MatchmakingService chỉ gửi MatchStatus khi số giây hoặc sĩ số thực sự đổi nên không spam mạng)
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(200));
         try
         {
             while (await timer.WaitForNextTickAsync(ct))

@@ -38,7 +38,13 @@ public sealed class RoomManager
             var room = new Room(code, host, _sessions, this, effectiveEngine, _persistence, isMatchReadyCheck, isRankedMatch, matchmaking, _log);
             if (_rooms.TryAdd(code, room))
             {
-                Bind(host, code);
+                if (!TryBind(host, code))
+                {
+                    _log?.Warn("MATCH", $"TryBind thất bại cho host \"{host.PlayerName}\" vào phòng {code}");
+                    room.Shutdown();
+                    _rooms.TryRemove(code, out _);
+                    return null;
+                }
                 _ = room.RunAsync();
                 return room;
             }
@@ -47,7 +53,17 @@ public sealed class RoomManager
     }
 
     public Room? Find(string code) => _rooms.TryGetValue(code, out var r) ? r : null;
-    public Room? FindByPlayer(string playerId) => _roomOfPlayer.TryGetValue(playerId, out var code) ? Find(code) : null;
+
+    public Room? FindByPlayer(string playerId)
+    {
+        if (!_roomOfPlayer.TryGetValue(playerId, out var code))
+            return null;
+        if (_rooms.TryGetValue(code, out var room))
+            return room;
+        // Tự xóa binding mồ côi nếu phòng đã bị xóa khỏi _rooms
+        _roomOfPlayer.TryRemove(new KeyValuePair<string, string>(playerId, code));
+        return null;
+    }
 
     public IReadOnlyList<RoomSummary> GetAllRoomsSnapshot()
     {
@@ -75,12 +91,8 @@ public sealed class RoomManager
         {
             foreach (var m in room.GetMembersSnapshot())
             {
-                var rawId = m.Session.AccountId ?? m.Session.DbAccountId?.ToString();
-                var key = !string.IsNullOrWhiteSpace(rawId)
-                    ? $"ACC:{rawId.Trim()}"
-                    : $"PLR:{m.Session.PlayerId}";
-
-                if (key == accountKey &&
+                var key = MatchmakingService.BuildAccountKey(m.Session);
+                if (string.Equals(key, accountKey, StringComparison.OrdinalIgnoreCase) &&
                     m.Session.Conn != null &&
                     m.Session.State != ConnState.Disconnected &&
                     m.Session.State != ConnState.LeftMatch)
@@ -97,13 +109,7 @@ public sealed class RoomManager
         foreach (var room in _rooms.Values.ToArray())
         {
             foreach (var m in room.GetMembersSnapshot().Where(m =>
-            {
-                var rawId = m.Session.AccountId ?? m.Session.DbAccountId?.ToString();
-                var key = !string.IsNullOrWhiteSpace(rawId)
-                    ? $"ACC:{rawId.Trim()}"
-                    : $"PLR:{m.Session.PlayerId}";
-                return key == accountKey;
-            }).ToList())
+                string.Equals(MatchmakingService.BuildAccountKey(m.Session), accountKey, StringComparison.OrdinalIgnoreCase)).ToList())
             {
                 room.Inbox.Writer.TryWrite(new ExternalMemberRemoval(m.Session.PlayerId, reasonText));
             }
@@ -116,19 +122,39 @@ public sealed class RoomManager
         s.RoomCode = code;
     }
 
-    /// <summary>SEC-03: Gắn người chơi vào phòng một cách nguyên tử. Trả false nếu người chơi đã thuộc phòng khác.</summary>
+    /// <summary>SEC-03: Gắn người chơi vào phòng một cách nguyên tử, tự dọn binding cũ nếu phòng đó không còn tồn tại.</summary>
     public bool TryBind(Session s, string code)
     {
-        if (!_roomOfPlayer.TryAdd(s.PlayerId, code))
-            return false;
-        s.RoomCode = code;
-        return true;
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            if (_roomOfPlayer.TryAdd(s.PlayerId, code))
+            {
+                s.RoomCode = code;
+                return true;
+            }
+            if (!_roomOfPlayer.TryGetValue(s.PlayerId, out var existingCode))
+                continue;
+            if (_rooms.ContainsKey(existingCode))
+                return false;
+            _roomOfPlayer.TryRemove(new KeyValuePair<string, string>(s.PlayerId, existingCode));
+        }
+        return false;
     }
 
     public void Unbind(Session s)
     {
         _roomOfPlayer.TryRemove(s.PlayerId, out _);
         s.RoomCode = null;
+    }
+
+    /// <summary>Chỉ gỡ binding nếu người chơi vẫn đang gắn với đúng phòng <paramref name="roomCode"/>.</summary>
+    public void UnbindFromRoom(Session s, string roomCode)
+    {
+        if (_roomOfPlayer.TryRemove(new KeyValuePair<string, string>(s.PlayerId, roomCode)) &&
+            string.Equals(s.RoomCode, roomCode, StringComparison.Ordinal))
+        {
+            s.RoomCode = null;
+        }
     }
 
     public void Remove(string code) => _rooms.TryRemove(code, out _);

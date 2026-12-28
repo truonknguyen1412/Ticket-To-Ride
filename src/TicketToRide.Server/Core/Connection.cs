@@ -24,8 +24,10 @@ public sealed class Connection
     readonly FrameRateLimiter _rateLimiter = new(
         ServerSecurityGuard.MaxFramesPerSecond,
         TimeSpan.FromSeconds(1));
+    readonly TaskCompletionSource _writeDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     int _closed;
+    int _closing;
     int _rateViolations;
     long _lastSeenTicks = DateTime.UtcNow.Ticks;
 
@@ -40,7 +42,7 @@ public sealed class Connection
     public string RemoteEndPoint { get; }
     public Session? Session { get; set; }
     public DateTime LastSeenUtc => new(Interlocked.Read(ref _lastSeenTicks), DateTimeKind.Utc);
-    public bool IsClosed => Volatile.Read(ref _closed) == 1;
+    public bool IsClosed => Volatile.Read(ref _closed) == 1 || Volatile.Read(ref _closing) == 1;
 
     /// <summary>Số lần xác thực thất bại liên tiếp trên kết nối này (chống dò mật khẩu/token).</summary>
     public int AuthFailures { get; set; }
@@ -48,16 +50,49 @@ public sealed class Connection
     /// <summary>Đẩy một khung vào hàng đợi ghi. Phòng chỉ gọi hàm này, không ghi thẳng vào socket.</summary>
     public bool Enqueue(string frame)
     {
-        if (Volatile.Read(ref _closed) == 1) return false;
+        if (Volatile.Read(ref _closed) == 1 || Volatile.Read(ref _closing) == 1) return false;
         if (_outbox.Writer.TryWrite(frame)) return true;
+        if (Volatile.Read(ref _closing) == 1) return false;
         Close();     // hàng đợi đầy: đóng và coi như ngắt kết nối
         return false;
+    }
+
+    /// <summary>Đẩy khung cuối (vd: bị đăng nhập nơi khác), chờ WriteLoopAsync xả xong (tối đa flushTimeoutMs) rồi mới đóng TCP.</summary>
+    public void EnqueueAndClose(string frame, int flushTimeoutMs = 1500)
+    {
+        if (Volatile.Read(ref _closed) == 1 || Interlocked.Exchange(ref _closing, 1) == 1) return;
+        _outbox.Writer.TryWrite(frame);
+        _outbox.Writer.TryComplete();
+
+        _ = Task.Run(async () =>
+        {
+            try { await Task.WhenAny(_writeDone.Task, Task.Delay(flushTimeoutMs)); } catch { }
+            Close();
+        });
+    }
+
+    /// <summary>Chờ WriteLoopAsync xả hết các khung đã Enqueue (tối đa flushTimeoutMs) rồi đóng TCP.</summary>
+    public void FlushAndClose(int flushTimeoutMs = 1500)
+    {
+        if (Volatile.Read(ref _closed) == 1 || Interlocked.Exchange(ref _closing, 1) == 1) return;
+        _outbox.Writer.TryComplete();
+
+        _ = Task.Run(async () =>
+        {
+            try { await Task.WhenAny(_writeDone.Task, Task.Delay(flushTimeoutMs)); } catch { }
+            Close();
+        });
     }
 
     public async Task RunAsync(Func<Connection, string, Task> onFrame, CancellationToken ct)
     {
         var writer = WriteLoopAsync(ct);
         await ReadLoopAsync(onFrame, ct);
+        if (Volatile.Read(ref _closing) == 1 && Volatile.Read(ref _closed) == 0)
+        {
+            _outbox.Writer.TryComplete();
+            await Task.WhenAny(_writeDone.Task, Task.Delay(1500));
+        }
         Close();
         await writer;
     }
@@ -66,10 +101,10 @@ public sealed class Connection
     {
         try
         {
-            while (!ct.IsCancellationRequested && !IsClosed)
+            while (!ct.IsCancellationRequested && Volatile.Read(ref _closed) == 0 && Volatile.Read(ref _closing) == 0)
             {
                 var json = await Framing.ReadAsync(_stream, ct);
-                if (json == null) break;
+                if (json == null || Volatile.Read(ref _closing) == 1) break;
 
                 // SEC-02: Chặn flood khung vượt ngưỡng khung/giây (không gia hạn LastSeenUtc)
                 if (!_rateLimiter.TryAcquire())
@@ -81,7 +116,7 @@ public sealed class Connection
 
                     if (_rateViolations >= ServerSecurityGuard.MaxRateLimitViolations)
                     {
-                        Close();
+                        FlushAndClose();
                         break;
                     }
                     continue;
@@ -97,7 +132,7 @@ public sealed class Connection
 
                     if (_rateViolations >= ServerSecurityGuard.MaxRateLimitViolations)
                     {
-                        Close();
+                        FlushAndClose();
                         break;
                     }
                     continue;
@@ -125,11 +160,16 @@ public sealed class Connection
         {
             Close();
         }
+        finally
+        {
+            _writeDone.TrySetResult();
+        }
     }
 
     public void Close()
     {
         if (Interlocked.Exchange(ref _closed, 1) == 1) return;
+        Interlocked.Exchange(ref _closing, 1);
         _outbox.Writer.TryComplete();
         try { _tcp.Close(); } catch { }
     }
