@@ -68,7 +68,7 @@ public sealed class Dispatcher
                 case MessageTypes.AuthLogin: await _auth.OnLoginAsync(conn, msg); break;
                 case MessageTypes.AuthForgot: await _auth.OnForgotAsync(conn, msg); break;
                 case MessageTypes.CheckUsername: await _auth.OnCheckUsernameAsync(conn, msg); break;
-                case MessageTypes.Hello: OnHello(conn, msg); break;
+                case MessageTypes.Hello: await OnHelloAsync(conn, msg); break;
                 case MessageTypes.Ping: conn.Enqueue(Message.Create(MessageTypes.Pong, null, msg.ReqId).ToJson()); break;
                 case MessageTypes.Bye: conn.Close(); break;
                 default:
@@ -125,7 +125,7 @@ public sealed class Dispatcher
         }
     }
 
-    void OnHello(Connection conn, Message msg)
+    async Task OnHelloAsync(Connection conn, Message msg)
     {
         var p = msg.ReadPayload<HelloPayload>();
         if (p == null) { Reply(conn, msg.ReqId, ErrorCodes.BadPayload, "HELLO thiếu payload"); return; }
@@ -152,6 +152,7 @@ public sealed class Dispatcher
             if (_sessions.IsExpired(existing))
             {
                 _matchmaking.RemovePlayer(existing.PlayerId);
+                _matchmaking.OnUserDisconnected(existing);
                 _rooms.FindByPlayer(existing.PlayerId)?.Inbox.Writer.TryWrite(new MemberLoggedOut(existing.PlayerId));
                 _sessions.Remove(existing, "token hết hạn khi nối lại");
                 Reply(conn, msg.ReqId, ErrorCodes.TokenExpired, "resumeToken đã hết hạn, hãy đăng nhập lại");
@@ -165,6 +166,15 @@ public sealed class Dispatcher
             if (old != null && !ReferenceEquals(old, conn)) { old.Session = null; old.Close(); }
 
             var activeRoom = _rooms.FindByPlayer(existing.PlayerId);
+            if (activeRoom != null)
+                _matchmaking.RemovePlayer(existing.PlayerId);
+
+            if (Guid.TryParse(existing.DbAccountId?.ToString(), out var dbAccountId) ||
+                Guid.TryParse(existing.AccountId, out dbAccountId))
+            {
+                await _matchmaking.OnUserLoggedInAsync(dbAccountId, existing);
+            }
+
             SendWelcome(conn, msg, existing, activeRoom);
             activeRoom?.Inbox.Writer.TryWrite(new ConnectionRestored(existing.PlayerId));
             return;
@@ -221,12 +231,12 @@ public sealed class Dispatcher
 
     void OnCreateRoom(Connection conn, Session session, Message msg)
     {
-        _matchmaking.RemovePlayer(session.PlayerId);
         if (_rooms.FindByPlayer(session.PlayerId) != null)
         {
             Reply(conn, msg.ReqId, ErrorCodes.AlreadyInRoom, "Bạn đang ở trong một phòng");
             return;
         }
+        _matchmaking.RemovePlayer(session.PlayerId);
         var room = _rooms.Create(session);
         if (room == null)
         {
@@ -238,7 +248,6 @@ public sealed class Dispatcher
 
     void OnJoinRoom(Connection conn, Session session, Message msg)
     {
-        _matchmaking.RemovePlayer(session.PlayerId);
         var code = msg.ReadPayload<JoinRoomPayload>()?.RoomCode?.Trim();
         if (string.IsNullOrEmpty(code)) { Reply(conn, msg.ReqId, ErrorCodes.BadPayload, "Thiếu roomCode"); return; }
         // SEC-05: Bắt buộc mã phòng gồm đúng 6 chữ số ASCII
@@ -249,8 +258,14 @@ public sealed class Dispatcher
             return;
         }
         var room = _rooms.Find(code);
-        if (room == null || !room.Inbox.Writer.TryWrite(new ClientMessage(session, msg)))
+        if (room == null)
+        {
             Reply(conn, msg.ReqId, ErrorCodes.RoomNotFound, "Không tìm thấy phòng");
+            return;
+        }
+        _matchmaking.RemovePlayer(session.PlayerId);
+        if (!room.Inbox.Writer.TryWrite(new ClientMessage(session, msg)))
+            Reply(conn, msg.ReqId, ErrorCodes.RoomNotFound, "Phòng đã đóng");
     }
 
     void Forward(Connection conn, Session session, Message msg)

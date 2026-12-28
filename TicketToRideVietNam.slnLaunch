@@ -3,11 +3,11 @@
     "Name": "New Profile",
     "Projects": [
       {
-        "Path": "src\\TicketToRide.Client\\TicketToRide.Client.csproj",
+        "Path": "src\\TicketToRide.Server\\TicketToRide.Server.csproj",
         "Action": "Start"
       },
       {
-        "Path": "src\\TicketToRide.Server\\TicketToRide.Server.csproj",
+        "Path": "src\\TicketToRide.Client\\TicketToRide.Client.csproj",
         "Action": "Start"
       }
     ]

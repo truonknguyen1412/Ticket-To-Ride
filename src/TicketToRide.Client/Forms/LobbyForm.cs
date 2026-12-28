@@ -87,6 +87,7 @@ public partial class LobbyForm : Form
     private bool _isClosingForKick;
     private bool _gameFormOpened;
     private bool _initialGameLaunched;
+    private DateTime _suppressAutoOpenUntilUtc;
 
     // Trạng thái tab / chế độ
     private Panel _onlineStage = null!;
@@ -414,16 +415,18 @@ public partial class LobbyForm : Form
 
     private async Task RefreshRankHeaderAsync()
     {
-        if (_client == null || string.IsNullOrEmpty(_client.PlayerId)) return;
+        if (IsDisposed || _client == null || string.IsNullOrEmpty(_client.PlayerId)) return;
         try
         {
             var stats = await _client.GetProfileStatsAsync();
+            if (IsDisposed) return;
             string tier = RankRules.GetTierName(stats.RankPoints);
             _lblRank.Text = $"Hạng: {tier} ({stats.RankPoints}đ) · Uy tín: {stats.Reputation}%";
         }
         catch (Exception ex)
         {
-            SetStatus($"Không tải được hồ sơ từ Server: {ex.Message}", true);
+            if (!IsDisposed)
+                SetStatus($"Không tải được hồ sơ từ Server: {ex.Message}", true);
         }
     }
 
@@ -1139,8 +1142,11 @@ public partial class LobbyForm : Form
             return;
         }
 
+        if (room.Status == WireStatus.InGame && !_gameFormOpened && DateTime.UtcNow < _suppressAutoOpenUntilUtc)
+            return;
+
         ApplyRoomUpdate(room);
-        if (room.Status == WireStatus.InGame && !_gameFormOpened)
+        if (room.Status == WireStatus.InGame && !_gameFormOpened && DateTime.UtcNow >= _suppressAutoOpenUntilUtc)
             OpenOnlineGameBoard();
     }
 
@@ -1153,7 +1159,7 @@ public partial class LobbyForm : Form
             return;
         }
 
-        if (!_gameFormOpened)
+        if (!_gameFormOpened && DateTime.UtcNow >= _suppressAutoOpenUntilUtc)
             OpenOnlineGameBoard();
     }
 
@@ -1179,12 +1185,28 @@ public partial class LobbyForm : Form
         ClearReadyCheckLine();
         Hide();
         bool exitForReconnect = false;
+        bool leftVoluntarily = false;
         using (var gameForm = new GameForm(_client))
         {
             gameForm.ShowDialog(this);
             exitForReconnect = gameForm.ExitApplicationForReconnect;
+            leftVoluntarily = gameForm.LeftMatchVoluntarily;
         }
         _gameFormOpened = false;
+
+        if (leftVoluntarily)
+            _suppressAutoOpenUntilUtc = DateTime.UtcNow.AddSeconds(2);
+
+        if (_kickedByOtherDevice)
+        {
+            if (!IsDisposed && !_isClosingForKick)
+            {
+                _isClosingForKick = true;
+                DialogResult = DialogResult.Abort;
+                Close();
+            }
+            return;
+        }
 
         if (exitForReconnect)
         {
@@ -1196,7 +1218,7 @@ public partial class LobbyForm : Form
             return;
         }
 
-        if (!IsDisposed && !_kickedByOtherDevice && !_voluntaryLogout)
+        if (!IsDisposed && !_voluntaryLogout)
         {
             Show();
             ShowEntryView();
@@ -1215,13 +1237,6 @@ public partial class LobbyForm : Form
 
         switch (msg.Type)
         {
-            case MessageTypes.RoomUpdated:
-                {
-                    var room = msg.ReadPayload<RoomUpdatedPayload>();
-                    if (room != null)
-                        OnClientRoomUpdated(room);
-                    break;
-                }
             case MessageTypes.MatchStatus:
                 {
                     var st = msg.ReadPayload<MatchStatusPayload>();
@@ -1248,6 +1263,7 @@ public partial class LobbyForm : Form
                     var mf = msg.ReadPayload<MatchFoundPayload>();
                     if (mf != null)
                     {
+                        _suppressAutoOpenUntilUtc = DateTime.MinValue;
                         StopMatchSearchUi();
                         _isReadyCheckRoom = true;
                         _readyCheckRemaining = Math.Max(0, Protocol.ReadyCheckSeconds);
@@ -1262,6 +1278,7 @@ public partial class LobbyForm : Form
                     var rc = msg.ReadPayload<ReadyCheckUpdatedPayload>();
                     if (rc != null)
                     {
+                        _suppressAutoOpenUntilUtc = DateTime.MinValue;
                         StopMatchSearchUi();
                         _isReadyCheckRoom = true;
                         _readyCheckRemaining = Math.Max(0, rc.RemainingSeconds);
@@ -1321,7 +1338,7 @@ public partial class LobbyForm : Form
                         {
                             _kickedByOtherDevice = true;
                             _kickedMessage = err.Message;
-                            if (!_isClosingForKick)
+                            if (!_gameFormOpened && !_isClosingForKick)
                             {
                                 _isClosingForKick = true;
                                 DialogResult = DialogResult.Abort;
@@ -1391,6 +1408,7 @@ public partial class LobbyForm : Form
 
         try
         {
+            _suppressAutoOpenUntilUtc = DateTime.MinValue;
             await _client.JoinRoomAsync(inv.RoomCode);
             _friendsForm?.Close();
             _isReadyCheckRoom = false;
@@ -1461,27 +1479,32 @@ public partial class LobbyForm : Form
             }
             else
             {
+                _suppressAutoOpenUntilUtc = DateTime.MinValue;
                 await _client.FindMatchAsync(_isRanked);
-                _isReadyCheckRoom = false;
-                _readyCheckRemaining = 0;
-                _isSearchingMatch = true;
-                _searchIsRanked = _isRanked;
-                _queuedCount = 1;
-                _neededPlayers = Protocol.MinPlayers;
-                _matchElapsedSeconds = 0;
-                _matchTimer.Start();
-                _btnFindMatch.Text = "HỦY TÌM TRẬN";
-                RenderMatchSearchingText();
+                if (!_isReadyCheckRoom && !_gameFormOpened && string.IsNullOrEmpty(_currentRoomCode))
+                {
+                    if (!_isSearchingMatch)
+                    {
+                        _queuedCount = 1;
+                        _neededPlayers = Protocol.MinPlayers;
+                        _matchElapsedSeconds = 0;
+                    }
+                    _isSearchingMatch = true;
+                    _searchIsRanked = _isRanked;
+                    if (!_matchTimer.Enabled) _matchTimer.Start();
+                    _btnFindMatch.Text = "HỦY TÌM TRẬN";
+                    RenderMatchSearchingText();
+                }
             }
         }
         catch (Exception ex)
         {
             StopMatchSearchUi();
-            SetStatus(ex.Message, true);
+            if (!IsDisposed) SetStatus(ex.Message, true);
         }
         finally
         {
-            _btnFindMatch.Enabled = true;
+            if (!IsDisposed) _btnFindMatch.Enabled = true;
         }
     }
 
@@ -1491,6 +1514,7 @@ public partial class LobbyForm : Form
         try
         {
             _btnCreateRoom.Enabled = false;
+            _suppressAutoOpenUntilUtc = DateTime.MinValue;
             var code = await _client.CreateRoomAsync();
             _isReadyCheckRoom = false;
             _readyCheckRemaining = 0;
@@ -1521,6 +1545,7 @@ public partial class LobbyForm : Form
         try
         {
             _btnJoinRoom.Enabled = false;
+            _suppressAutoOpenUntilUtc = DateTime.MinValue;
             await _client.JoinRoomAsync(code);
             _isReadyCheckRoom = false;
             _readyCheckRemaining = 0;
@@ -1596,20 +1621,32 @@ public partial class LobbyForm : Form
             return;
         }
 
+        bool stayInRoom = false;
         try
         {
             _btnLeaveRoom.Enabled = false;
             await _client.LeaveRoomAsync();
         }
+        catch (ServerErrorException ex) when (ex.Code == ErrorCodes.RoomInGame)
+        {
+            stayInRoom = true;
+            if (!IsDisposed) SetStatus(ex.Message, true);
+        }
         catch { }
         finally
         {
-            _btnLeaveRoom.Enabled = true;
-            _isReadyCheckRoom = false;
-            _readyCheckRemaining = 0;
-            _isReady = false;
-            ShowEntryView();
-            SetStatus("Đã rời phòng.", false);
+            if (!IsDisposed)
+            {
+                _btnLeaveRoom.Enabled = true;
+                if (!stayInRoom)
+                {
+                    _isReadyCheckRoom = false;
+                    _readyCheckRemaining = 0;
+                    _isReady = false;
+                    ShowEntryView();
+                    SetStatus("Đã rời phòng.", false);
+                }
+            }
         }
     }
 

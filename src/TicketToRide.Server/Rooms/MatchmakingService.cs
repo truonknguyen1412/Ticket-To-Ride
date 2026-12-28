@@ -11,6 +11,8 @@ public sealed class MatchmakingService
         public required bool IsRanked { get; init; }
         public required int RankPoints { get; init; }
         public required DateTime EnqueuedAtUtc { get; init; }
+        public int LastSentElapsedSec { get; set; } = -1;
+        public int LastSentQueueCount { get; set; } = -1;
     }
 
     sealed class AccountPenaltyState
@@ -21,6 +23,7 @@ public sealed class MatchmakingService
         public DateTime? DisconnectedAtUtc { get; set; }
         public int LastPersistedSeconds { get; set; }
         public bool IsActiveSession { get; set; }
+        public Session? ActiveSession { get; set; }
     }
 
     // Thời gian cho phép kết nối lại để giữ số giây phạt hiện tại và đếm tiếp; quá mốc này thì đếm lại từ đầu
@@ -35,15 +38,21 @@ public sealed class MatchmakingService
     readonly ConcurrentDictionary<string, bool> _inQueue = new(); // playerId -> isRanked
     readonly ConcurrentDictionary<string, AccountPenaltyState> _penalties = new(); // accountKey -> trạng thái phạt
     readonly ConcurrentDictionary<string, TimeSpan> _savedElapsed = new(); // playerId -> thời gian đã tìm trận trước lúc vào ReadyCheck
+    readonly ConcurrentDictionary<string, long> _persistSeq = new(); // accountKey -> số thứ tự ghi DB chống ghi ngược
+    readonly ConcurrentDictionary<string, SemaphoreSlim> _persistLocks = new(); // accountKey -> khóa tuần tự ghi DB
+    DateTime? _casualGatherStartUtc;
+    readonly Dictionary<string, DateTime> _rankedGatherStartUtc = new(); // anchorPlayerId -> thời điểm bắt đầu đủ >= MinPlayers
+    DateTime _lastRankedNoMatchLogUtc = DateTime.MinValue;
+    DateTime _lastCasualNoMatchLogUtc = DateTime.MinValue;
 
-    // Ngưỡng chênh lệch điểm rank: cơ bản +-50, tự nới thêm +25 mỗi 10s chờ (tối đa +-300)
+    // Ngưỡng chênh lệch điểm rank: cơ bản 50 (khóa chênh max-min <= spread), tự nới +50 mỗi 5s chờ (tối đa 400)
     const int BaseRankSpread = 50;
-    const int SpreadStep = 25;
-    const int SpreadIntervalSeconds = 10;
-    const int MaxRankSpread = 300;
+    const int SpreadStep = 50;
+    const int SpreadIntervalSeconds = 5;
+    const int MaxRankSpread = 400;
 
-    // Cửa sổ gom nhóm ngắn (5s) khi mới có 2-3 người để kịp ghép đủ 3-4 người cùng lúc (đủ 4 người thì nổ trận ngay)
-    const int GatherWindowSeconds = 5;
+    // Cửa sổ gom nhóm ngắn (2s) khi mới có 2-3 người để kịp ghép đủ 3-4 người cùng lúc (đủ 4 người thì nổ trận ngay)
+    const int GatherWindowSeconds = 2;
 
     public MatchmakingService(RoomManager rooms, ServerLogger log, AccountStore? accounts = null)
     {
@@ -52,8 +61,12 @@ public sealed class MatchmakingService
         _accounts = accounts;
     }
 
-    static string NormalizeAccountKey(string? accountId, string fallbackPlayerId) =>
-        !string.IsNullOrWhiteSpace(accountId) ? $"ACC:{accountId.Trim()}" : $"PLR:{fallbackPlayerId}";
+    /// <summary>Ưu tiên SQL DbAccountId (Guid) để khớp tuyệt đối với DB và OnUserLoggedInAsync.</summary>
+    public static string BuildAccountKey(Session session) =>
+        NormalizeAccountKey(session.DbAccountId?.ToString("D") ?? session.AccountId, session.PlayerId);
+
+    public static string NormalizeAccountKey(string? accountId, string fallbackPlayerId) =>
+        !string.IsNullOrWhiteSpace(accountId) ? $"ACC:{accountId.Trim().ToLowerInvariant()}" : $"PLR:{fallbackPlayerId}";
 
     static bool TryParseDbAccountId(string penaltyKey, out Guid accountId)
     {
@@ -66,20 +79,20 @@ public sealed class MatchmakingService
     string ResolvePenaltyKey(string playerId, Session? session = null)
     {
         if (session != null)
-            return NormalizeAccountKey(session.AccountId ?? session.DbAccountId?.ToString(), session.PlayerId);
+            return BuildAccountKey(session);
 
         lock (_lock)
         {
             var qEntry = _rankedQueue.FirstOrDefault(e => e.Session.PlayerId == playerId)
                       ?? _casualQueue.FirstOrDefault(e => e.Session.PlayerId == playerId);
             if (qEntry != null)
-                return NormalizeAccountKey(qEntry.Session.AccountId ?? qEntry.Session.DbAccountId?.ToString(), qEntry.Session.PlayerId);
+                return BuildAccountKey(qEntry.Session);
         }
 
         var room = _rooms.FindByPlayer(playerId);
         var member = room?.GetMember(playerId);
         if (member != null)
-            return NormalizeAccountKey(member.Session.AccountId ?? member.Session.DbAccountId?.ToString(), member.Session.PlayerId);
+            return BuildAccountKey(member.Session);
 
         return NormalizeAccountKey(null, playerId);
     }
@@ -96,15 +109,24 @@ public sealed class MatchmakingService
             return;
 
         int clamped = Math.Max(0, seconds);
+        long seq = _persistSeq.AddOrUpdate(key, 1, (_, old) => old + 1);
+        var gate = _persistLocks.GetOrAdd(key, _ => new SemaphoreSlim(1, 1));
+
         _ = Task.Run(async () =>
         {
+            await gate.WaitAsync();
             try
             {
+                if (seq != _persistSeq.GetValueOrDefault(key)) return;
                 await _accounts.SetMatchmakingPenaltySecondsAsync(accountId, clamped);
             }
             catch (Exception ex)
             {
                 _log.Warn("MATCH", $"Không lưu được thời gian phạt ({clamped}s) cho AccountId={accountId}: {ex.Message}");
+            }
+            finally
+            {
+                gate.Release();
             }
         });
     }
@@ -112,13 +134,13 @@ public sealed class MatchmakingService
     /// <summary>
     /// Gọi ngay khi đăng nhập thành công:
     /// - Nạp phạt từ DB nếu có
-    /// - Nếu mất kết nối và còn trong thời gian khôi phục: giữ nguyên số giây còn lại và đếm tiếp
+    /// - Nếu phiên đang hoạt động hoặc mất kết nối còn trong thời gian khôi phục: giữ nguyên số giây còn lại và đếm tiếp
     /// - Nếu đã quá thời gian khôi phục hoặc đã hết thời gian phạt trước đó: đếm lại từ đầu mức phạt ban đầu
     /// - Bật phiên đang hoạt động để Tick() đếm ngược liên tục ngay khi đăng nhập
     /// </summary>
     public async Task OnUserLoggedInAsync(Guid accountId, Session session, CancellationToken ct = default)
     {
-        var key = NormalizeAccountKey(accountId.ToString(), session.PlayerId);
+        var key = NormalizeAccountKey(accountId.ToString("D"), session.PlayerId);
         int dbSeconds = 0;
 
         if (_accounts != null)
@@ -142,19 +164,24 @@ public sealed class MatchmakingService
             if (_penalties.TryGetValue(key, out var state))
             {
                 int baseSeconds = Math.Max(state.InitialSeconds, Math.Max(state.RemainingSeconds, dbSeconds));
-                bool withinRecoveryWindow = state.DisconnectedAtUtc.HasValue &&
-                                          (now - state.DisconnectedAtUtc.Value) <= RecoveryWindow &&
-                                          state.RemainingSeconds > 0;
+                bool keepCurrentRemaining = state.RemainingSeconds > 0 &&
+                                            (state.IsActiveSession ||
+                                             (state.DisconnectedAtUtc.HasValue &&
+                                              (now - state.DisconnectedAtUtc.Value) <= RecoveryWindow));
 
-                if (withinRecoveryWindow)
+                if (keepCurrentRemaining)
                 {
+                    bool wasActive = state.IsActiveSession;
                     state.InitialSeconds = Math.Max(state.InitialSeconds, baseSeconds);
                     state.RemainingSeconds = Math.Max(1, state.RemainingSeconds);
                     state.LastTickUtc = now;
                     state.DisconnectedAtUtc = null;
                     state.IsActiveSession = true;
+                    state.ActiveSession = session;
                     finalRemaining = state.RemainingSeconds;
-                    modeLog = $"còn thời gian khôi phục -> đếm tiếp từ {finalRemaining}s";
+                    modeLog = wasActive
+                        ? $"đăng nhập thay thế phiên đang hoạt động -> giữ nguyên & đếm tiếp từ {finalRemaining}s"
+                        : $"còn thời gian khôi phục -> đếm tiếp từ {finalRemaining}s";
                 }
                 else if (baseSeconds > 0)
                 {
@@ -163,6 +190,7 @@ public sealed class MatchmakingService
                     state.LastTickUtc = now;
                     state.DisconnectedAtUtc = null;
                     state.IsActiveSession = true;
+                    state.ActiveSession = session;
                     state.LastPersistedSeconds = baseSeconds;
                     finalRemaining = baseSeconds;
                     modeLog = $"hết thời gian khôi phục/phạt -> đếm lại từ đầu {finalRemaining}s";
@@ -182,7 +210,8 @@ public sealed class MatchmakingService
                     LastTickUtc = now,
                     DisconnectedAtUtc = null,
                     LastPersistedSeconds = dbSeconds,
-                    IsActiveSession = true
+                    IsActiveSession = true,
+                    ActiveSession = session
                 };
                 finalRemaining = dbSeconds;
                 modeLog = $"nạp từ DB & đếm tiếp từ {finalRemaining}s";
@@ -200,17 +229,22 @@ public sealed class MatchmakingService
     public void OnUserDisconnected(Session? session)
     {
         if (session == null) return;
-        var key = NormalizeAccountKey(session.AccountId ?? session.DbAccountId?.ToString(), session.PlayerId);
+        var key = BuildAccountKey(session);
         var now = DateTime.UtcNow;
 
         lock (_lock)
         {
             if (_penalties.TryGetValue(key, out var state))
             {
+                // Bỏ qua nếu đây chỉ là socket/phiên cũ đã bị thay thế bởi phiên đăng nhập mới hơn
+                if (state.ActiveSession != null && !ReferenceEquals(state.ActiveSession, session))
+                    return;
+
                 AdvancePenaltyForKey(key, state.IsActiveSession, now);
                 if (_penalties.TryGetValue(key, out var current))
                 {
                     current.IsActiveSession = false;
+                    current.ActiveSession = null;
                     current.DisconnectedAtUtc ??= now;
                     current.LastTickUtc = now;
                 }
@@ -225,7 +259,10 @@ public sealed class MatchmakingService
         if (state.RemainingSeconds <= 0)
         {
             if (state.LastPersistedSeconds > 0)
+            {
+                state.LastPersistedSeconds = 0;
                 PersistPenaltyAsync(key, 0);
+            }
             _penalties.TryRemove(key, out _);
             return;
         }
@@ -270,6 +307,14 @@ public sealed class MatchmakingService
         }
     }
 
+    int GetRemainingBanSecondsLocked(Session session, DateTime nowUtc)
+    {
+        var key = BuildAccountKey(session);
+        bool loggedIn = IsSessionActivelyLoggedIn(session);
+        AdvancePenaltyForKey(key, loggedIn, nowUtc);
+        return _penalties.TryGetValue(key, out var state) ? Math.Max(0, state.RemainingSeconds) : 0;
+    }
+
     public int GetRemainingBanSeconds(string playerId)
     {
         var key = ResolvePenaltyKey(playerId);
@@ -286,23 +331,27 @@ public sealed class MatchmakingService
 
     public int GetRemainingBanSeconds(Session session)
     {
-        var key = NormalizeAccountKey(session.AccountId ?? session.DbAccountId?.ToString(), session.PlayerId);
-        bool loggedIn = IsSessionActivelyLoggedIn(session);
-
         lock (_lock)
         {
-            AdvancePenaltyForKey(key, loggedIn, DateTime.UtcNow);
-            return _penalties.TryGetValue(key, out var state) ? Math.Max(0, state.RemainingSeconds) : 0;
+            return GetRemainingBanSecondsLocked(session, DateTime.UtcNow);
         }
     }
 
+    public void BanPlayer(Session session, int seconds = Protocol.MatchPenaltySeconds) =>
+        BanPlayerCore(session.PlayerId, session, seconds);
+
     public void BanPlayer(string playerId, int seconds = Protocol.MatchPenaltySeconds)
+    {
+        var room = _rooms.FindByPlayer(playerId);
+        var session = room?.GetMember(playerId)?.Session;
+        BanPlayerCore(playerId, session, seconds);
+    }
+
+    void BanPlayerCore(string playerId, Session? session, int seconds)
     {
         _savedElapsed.TryRemove(playerId, out _);
         _inQueue.TryRemove(playerId, out _);
 
-        var room = _rooms.FindByPlayer(playerId);
-        var session = room?.GetMember(playerId)?.Session;
         var key = ResolvePenaltyKey(playerId, session);
         bool loggedIn = IsSessionActivelyLoggedIn(session);
         var now = DateTime.UtcNow;
@@ -311,6 +360,12 @@ public sealed class MatchmakingService
         int finalSeconds;
         lock (_lock)
         {
+            _rankedGatherStartUtc.Remove(playerId);
+            int removedRanked = _rankedQueue.RemoveAll(e => e.Session.PlayerId == playerId);
+            int removedCasual = _casualQueue.RemoveAll(e => e.Session.PlayerId == playerId);
+            if (removedRanked > 0) BroadcastQueueStatusLocked(_rankedQueue, now);
+            if (removedCasual > 0) BroadcastQueueStatusLocked(_casualQueue, now);
+
             if (_penalties.TryGetValue(key, out var existing))
             {
                 int next = Math.Max(existing.RemainingSeconds, clamped);
@@ -319,6 +374,10 @@ public sealed class MatchmakingService
                 existing.LastTickUtc = now;
                 existing.DisconnectedAtUtc = loggedIn ? null : now;
                 existing.IsActiveSession = loggedIn;
+                if (loggedIn && session != null)
+                    existing.ActiveSession = session;
+                else if (!loggedIn)
+                    existing.ActiveSession = null;
                 existing.LastPersistedSeconds = next;
                 finalSeconds = next;
             }
@@ -331,7 +390,8 @@ public sealed class MatchmakingService
                     LastTickUtc = now,
                     DisconnectedAtUtc = loggedIn ? null : now,
                     LastPersistedSeconds = clamped,
-                    IsActiveSession = loggedIn
+                    IsActiveSession = loggedIn,
+                    ActiveSession = loggedIn ? session : null
                 };
                 finalSeconds = clamped;
             }
@@ -368,6 +428,7 @@ public sealed class MatchmakingService
         {
             if (_inQueue.ContainsKey(session.PlayerId)) return;
 
+            var now = DateTime.UtcNow;
             TimeSpan priorElapsed = TimeSpan.Zero;
             if (_savedElapsed.TryRemove(session.PlayerId, out var saved) && saved > TimeSpan.Zero)
                 priorElapsed = saved;
@@ -377,7 +438,7 @@ public sealed class MatchmakingService
                 Session = session,
                 IsRanked = isRanked,
                 RankPoints = isRanked ? session.RankPoints : 0,
-                EnqueuedAtUtc = DateTime.UtcNow - priorElapsed
+                EnqueuedAtUtc = now - priorElapsed
             };
 
             var queue = isRanked ? _rankedQueue : _casualQueue;
@@ -385,7 +446,7 @@ public sealed class MatchmakingService
             _inQueue[session.PlayerId] = isRanked;
 
             _log.Info("MATCH", $"\"{session.PlayerName}\" quay lại hàng chờ {(isRanked ? "RANK" : "CASUAL")} tại mốc {(int)priorElapsed.TotalSeconds}s");
-            SendStatusLocked(entry, queue.Count);
+            BroadcastQueueStatusLocked(queue, now);
         }
     }
 
@@ -398,20 +459,9 @@ public sealed class MatchmakingService
         if (_rooms.FindByPlayer(session.PlayerId) != null)
             return (false, ErrorCodes.AlreadyInRoom, "Bạn đang ở trong một phòng");
 
-        if (session.Conn == null)
+        if (session.Conn == null || session.State != ConnState.Connected)
         {
-            _log.Warn("MATCH", $"Chặn \"{session.PlayerName}\" tìm trận: ConnNull=True, State={session.State}");
-            return (false, ErrorCodes.BadPayload, "Kết nối chưa sẵn sàng để tìm trận");
-        }
-
-        if (session.State == ConnState.LeftMatch)
-        {
-            session.State = ConnState.Connected;
-        }
-
-        if (session.State != ConnState.Connected)
-        {
-            _log.Warn("MATCH", $"Chặn \"{session.PlayerName}\" tìm trận: ConnNull=False, State={session.State}");
+            _log.Warn("MATCH", $"Chặn \"{session.PlayerName}\" tìm trận: ConnNull={session.Conn == null}, State={session.State}");
             return (false, ErrorCodes.BadPayload, "Kết nối chưa sẵn sàng để tìm trận");
         }
 
@@ -420,9 +470,10 @@ public sealed class MatchmakingService
             if (_inQueue.ContainsKey(session.PlayerId))
                 return (false, ErrorCodes.AlreadyInQueue, "Bạn đang ở trong hàng chờ ghép trận");
 
-            DateTime enqueuedAt = DateTime.UtcNow;
+            DateTime now = DateTime.UtcNow;
+            DateTime enqueuedAt = now;
             if (_savedElapsed.TryRemove(session.PlayerId, out var priorElapsed) && priorElapsed > TimeSpan.Zero)
-                enqueuedAt = enqueuedAt - priorElapsed;
+                enqueuedAt = now - priorElapsed;
 
             var entry = new QueueEntry
             {
@@ -440,10 +491,8 @@ public sealed class MatchmakingService
 
             TryMatchLocked(isRanked);
 
-            if (_inQueue.ContainsKey(session.PlayerId))
-            {
-                SendStatusLocked(entry, queue.Count);
-            }
+            // Cập nhật ngay sĩ số phù hợp & thời gian cho toàn bộ người đang ở trong hàng chờ
+            BroadcastQueueStatusLocked(queue, DateTime.UtcNow);
         }
 
         return (true, "", "");
@@ -454,12 +503,19 @@ public sealed class MatchmakingService
         lock (_lock)
         {
             _savedElapsed.TryRemove(playerId, out _);
+            _rankedGatherStartUtc.Remove(playerId);
+
             if (!_inQueue.TryRemove(playerId, out var isRanked))
                 return false;
 
             var queue = isRanked ? _rankedQueue : _casualQueue;
             var entry = queue.FirstOrDefault(e => e.Session.PlayerId == playerId);
             queue.RemoveAll(e => e.Session.PlayerId == playerId);
+
+            if (!isRanked && queue.Count < Protocol.MinPlayers)
+                _casualGatherStartUtc = null;
+
+            BroadcastQueueStatusLocked(queue, DateTime.UtcNow);
 
             var playerName = entry?.Session.PlayerName ?? "Unknown";
             _log.Info("MATCH", $"\"{playerName}\" (id={playerId[..Math.Min(8, playerId.Length)]}) đã rời hàng chờ ghép trận");
@@ -469,7 +525,7 @@ public sealed class MatchmakingService
 
     public void RemovePlayer(string playerId) => Cancel(playerId);
 
-    /// <summary>Gọi định kỳ mỗi 1 giây để tự trừ thời gian phạt ngay khi tài khoản đang đăng nhập, nới ngưỡng Rank và ghép cặp.</summary>
+    /// <summary>Gọi định kỳ mỗi 200ms từ GameServer để trừ phạt, ghép cặp và đồng bộ thời gian chính xác (chỉ gửi khi số giây/sĩ số phù hợp đổi).</summary>
     public void Tick()
     {
         var now = DateTime.UtcNow;
@@ -478,12 +534,13 @@ public sealed class MatchmakingService
         {
             foreach (var kv in _penalties.ToArray())
             {
-                var qEntry = _rankedQueue.FirstOrDefault(e => NormalizeAccountKey(e.Session.AccountId ?? e.Session.DbAccountId?.ToString(), e.Session.PlayerId) == kv.Key)
-                          ?? _casualQueue.FirstOrDefault(e => NormalizeAccountKey(e.Session.AccountId ?? e.Session.DbAccountId?.ToString(), e.Session.PlayerId) == kv.Key);
+                var qEntry = _rankedQueue.FirstOrDefault(e => string.Equals(BuildAccountKey(e.Session), kv.Key, StringComparison.OrdinalIgnoreCase))
+                          ?? _casualQueue.FirstOrDefault(e => string.Equals(BuildAccountKey(e.Session), kv.Key, StringComparison.OrdinalIgnoreCase));
 
-                bool hasActiveSession = kv.Value.IsActiveSession ||
-                                        IsSessionActivelyLoggedIn(qEntry?.Session) ||
-                                        _rooms.HasActiveMemberForAccountKey(kv.Key);
+                bool hasActiveSession =
+                    (kv.Value.ActiveSession != null ? IsSessionActivelyLoggedIn(kv.Value.ActiveSession) : kv.Value.IsActiveSession) ||
+                    IsSessionActivelyLoggedIn(qEntry?.Session) ||
+                    _rooms.HasActiveMemberForAccountKey(kv.Key);
 
                 AdvancePenaltyForKey(kv.Key, hasActiveSession, now);
             }
@@ -491,130 +548,286 @@ public sealed class MatchmakingService
             TryMatchLocked(true);
             TryMatchLocked(false);
 
-            foreach (var entry in _rankedQueue)
-                SendStatusLocked(entry, _rankedQueue.Count);
-
-            foreach (var entry in _casualQueue)
-                SendStatusLocked(entry, _casualQueue.Count);
+            var postMatchNow = DateTime.UtcNow;
+            BroadcastQueueStatusLocked(_rankedQueue, postMatchNow);
+            BroadcastQueueStatusLocked(_casualQueue, postMatchNow);
         }
     }
 
     void TryMatchLocked(bool isRanked)
     {
         var queue = isRanked ? _rankedQueue : _casualQueue;
+        var now = DateTime.UtcNow;
 
         queue.RemoveAll(e =>
         {
             bool invalid = e.Session.Conn == null ||
-                           e.Session.State == ConnState.LeftMatch ||
-                           GetRemainingBanSeconds(e.Session) > 0 ||
+                           e.Session.State != ConnState.Connected ||
+                           GetRemainingBanSecondsLocked(e.Session, now) > 0 ||
                            _rooms.FindByPlayer(e.Session.PlayerId) != null;
-            if (invalid) _inQueue.TryRemove(e.Session.PlayerId, out _);
+            if (invalid)
+            {
+                _inQueue.TryRemove(e.Session.PlayerId, out _);
+                _savedElapsed.TryRemove(e.Session.PlayerId, out _);
+                _rankedGatherStartUtc.Remove(e.Session.PlayerId);
+            }
             return invalid;
         });
 
-        if (queue.Count < Protocol.MinPlayers) return;
-
-        var now = DateTime.UtcNow;
-        List<QueueEntry>? group = null;
-
-        if (!isRanked)
+        while (queue.Count >= Protocol.MinPlayers)
         {
-            int take = Math.Min(Protocol.MaxPlayers, queue.Count);
-            var candidates = queue
-                .OrderBy(x => x.EnqueuedAtUtc)
-                .Take(take)
-                .ToList();
+            now = DateTime.UtcNow;
+            List<QueueEntry>? group = null;
+            string? waitReason = null;
 
-            double earliestWaitedSec = (now - candidates[0].EnqueuedAtUtc).TotalSeconds;
-            if (candidates.Count >= Protocol.MaxPlayers || earliestWaitedSec >= GatherWindowSeconds)
+            if (!isRanked)
             {
-                group = candidates;
-            }
-        }
-        else
-        {
-            foreach (var anchor in queue.OrderBy(x => x.EnqueuedAtUtc))
-            {
-                int waitedSec = Math.Max(0, (int)(now - anchor.EnqueuedAtUtc).TotalSeconds);
-                int spread = Math.Min(MaxRankSpread, BaseRankSpread + (waitedSec / SpreadIntervalSeconds) * SpreadStep);
+                var candidates = PickDistinctCandidates(queue.OrderBy(x => x.EnqueuedAtUtc), Protocol.MaxPlayers);
 
-                var candidates = queue
-                    .Where(x => Math.Abs(x.RankPoints - anchor.RankPoints) <= spread)
-                    .OrderBy(x => Math.Abs(x.RankPoints - anchor.RankPoints))
-                    .ThenBy(x => x.EnqueuedAtUtc)
-                    .Take(Protocol.MaxPlayers)
-                    .ToList();
-
-                if (candidates.Count >= Protocol.MinPlayers)
+                if (candidates.Count >= Protocol.MaxPlayers)
                 {
-                    double earliestWaitedSec = (now - candidates.Min(x => x.EnqueuedAtUtc)).TotalSeconds;
-                    if (candidates.Count >= Protocol.MaxPlayers || earliestWaitedSec >= GatherWindowSeconds)
-                    {
+                    group = candidates;
+                }
+                else if (candidates.Count >= Protocol.MinPlayers)
+                {
+                    _casualGatherStartUtc ??= now;
+                    double gathered = (now - _casualGatherStartUtc.Value).TotalSeconds;
+                    if (gathered >= GatherWindowSeconds)
                         group = candidates;
-                        break;
+                    else
+                        waitReason = $"CASUAL đang gom thêm người ({gathered:0.0}/{GatherWindowSeconds}s)";
+                }
+                else
+                {
+                    _casualGatherStartUtc = null;
+                    waitReason = "CASUAL có >=2 người nhưng bị trùng tài khoản hoặc trùng tên hiển thị";
+                }
+            }
+            else
+            {
+                var eligibleAnchors = new HashSet<string>();
+
+                foreach (var anchor in queue.OrderBy(x => x.EnqueuedAtUtc))
+                {
+                    int spread = GetRankSpread(anchor, now);
+                    var candidates = BuildRankedCandidates(queue, anchor, spread);
+
+                    if (candidates.Count >= Protocol.MinPlayers)
+                    {
+                        string anchorId = anchor.Session.PlayerId;
+                        eligibleAnchors.Add(anchorId);
+
+                        if (candidates.Count >= Protocol.MaxPlayers)
+                        {
+                            group = candidates;
+                            break;
+                        }
+
+                        if (!_rankedGatherStartUtc.TryGetValue(anchorId, out var gatherStart))
+                        {
+                            gatherStart = now;
+                            _rankedGatherStartUtc[anchorId] = gatherStart;
+                        }
+
+                        double gathered = (now - gatherStart).TotalSeconds;
+                        if (gathered >= GatherWindowSeconds)
+                        {
+                            group = candidates;
+                            break;
+                        }
+                        waitReason = $"RANK đã lọt ngưỡng (spread=±{spread}), đang gom thêm ({gathered:0.0}/{GatherWindowSeconds}s)";
+                    }
+                }
+
+                if (group == null)
+                {
+                    foreach (var staleKey in _rankedGatherStartUtc.Keys.Where(k => !eligibleAnchors.Contains(k)).ToList())
+                        _rankedGatherStartUtc.Remove(staleKey);
+
+                    if (waitReason == null)
+                    {
+                        var detail = string.Join(", ", queue.Select(q =>
+                            $"\"{q.Session.PlayerName}\"({q.RankPoints}đ, {Math.Max(0, (int)Math.Floor((now - q.EnqueuedAtUtc).TotalSeconds))}s, ±{GetRankSpread(q, now)}, key={BuildAccountKey(q.Session)})"));
+                        waitReason = $"RANK chưa ghép được do chênh điểm vượt spread hoặc trùng tài khoản/tên: [{detail}]";
                     }
                 }
             }
-        }
 
-        if (group == null) return;
+            if (group == null)
+            {
+                if (waitReason != null)
+                {
+                    ref var lastLog = ref (isRanked ? ref _lastRankedNoMatchLogUtc : ref _lastCasualNoMatchLogUtc);
+                    if ((now - lastLog).TotalSeconds >= 5)
+                    {
+                        lastLog = now;
+                        _log.Warn("MATCH", waitReason);
+                    }
+                }
+                break;
+            }
 
-        var foundAtUtc = DateTime.UtcNow;
-        foreach (var item in group)
-        {
-            var elapsed = foundAtUtc - item.EnqueuedAtUtc;
-            _savedElapsed[item.Session.PlayerId] = elapsed > TimeSpan.Zero ? elapsed : TimeSpan.Zero;
-            queue.Remove(item);
-            _inQueue.TryRemove(item.Session.PlayerId, out _);
-        }
+            var host = group[0].Session;
+            var room = _rooms.Create(host, isMatchReadyCheck: true, isRankedMatch: isRanked, matchmaking: this);
+            if (room == null)
+            {
+                _log.Error("MATCH", $"_rooms.Create trả null cho host \"{host.PlayerName}\" -> dừng ghép tick này");
+                break;
+            }
 
-        var host = group[0].Session;
-        var room = _rooms.Create(host, isMatchReadyCheck: true, isRankedMatch: isRanked, matchmaking: this);
-        if (room == null)
-        {
+            var initCmd = new InitMatchReadyCheck(group.Select(x => x.Session).ToList(), isRanked);
+            if (!room.Inbox.Writer.TryWrite(initCmd))
+            {
+                _log.Error("MATCH", $"Không ghi được InitMatchReadyCheck vào phòng {room.Code} -> đóng phòng rác và giữ lại hàng chờ");
+                room.Shutdown();
+                _rooms.UnbindFromRoom(host, room.Code);
+                _rooms.Remove(room.Code);
+                break;
+            }
+
+            var foundAtUtc = DateTime.UtcNow;
             foreach (var item in group)
             {
-                queue.Insert(0, item);
-                _inQueue[item.Session.PlayerId] = isRanked;
+                var elapsed = foundAtUtc - item.EnqueuedAtUtc;
+                _savedElapsed[item.Session.PlayerId] = elapsed > TimeSpan.Zero ? elapsed : TimeSpan.Zero;
+                queue.Remove(item);
+                _inQueue.TryRemove(item.Session.PlayerId, out _);
+                _rankedGatherStartUtc.Remove(item.Session.PlayerId);
             }
-            return;
+
+            if (!isRanked)
+                _casualGatherStartUtc = null;
+
+            _log.Ok("MATCH", $"Đã chuyển {group.Count} người sang phòng chờ sẵn sàng {room.Code} ({(isRanked ? "RANK" : "CASUAL")})");
         }
 
-        var createMsg = Message.Create(MessageTypes.CreateRoom, null, Guid.NewGuid().ToString("N"));
-        room.Inbox.Writer.TryWrite(new ClientMessage(host, createMsg));
-
-        foreach (var member in group.Skip(1))
+        if (queue.Count < Protocol.MinPlayers)
         {
-            var joinMsg = Message.Create(
-                MessageTypes.JoinRoom,
-                new JoinRoomPayload(room.Code),
-                Guid.NewGuid().ToString("N"));
-            room.Inbox.Writer.TryWrite(new ClientMessage(member.Session, joinMsg));
+            if (!isRanked) _casualGatherStartUtc = null;
+            else _rankedGatherStartUtc.Clear();
         }
-
-        var players = group.Select((x, idx) => new PlayerPublic(
-            x.Session.PlayerId,
-            x.Session.PlayerName,
-            WireStatus.Connected,
-            false,
-            idx == 0)).ToList();
-
-        var matchFoundJson = Message.Create(
-            MessageTypes.MatchFound,
-            new MatchFoundPayload(room.Code, isRanked, players)).ToJson();
-
-        foreach (var item in group)
-        {
-            item.Session.Conn?.Enqueue(matchFoundJson);
-        }
-
-        _log.Ok("MATCH", $"Ghép xong phòng chờ sẵn sàng {room.Code} ({(isRanked ? "RANK" : "CASUAL")}) với {group.Count} người chơi");
     }
 
-    static void SendStatusLocked(QueueEntry entry, int queuedCount)
+    static int GetRankSpread(QueueEntry entry, DateTime nowUtc)
     {
-        int elapsed = Math.Max(0, (int)(DateTime.UtcNow - entry.EnqueuedAtUtc).TotalSeconds);
+        int waitedSec = Math.Max(0, (int)Math.Floor((nowUtc - entry.EnqueuedAtUtc).TotalSeconds));
+        return Math.Min(MaxRankSpread, BaseRankSpread + (waitedSec / SpreadIntervalSeconds) * SpreadStep);
+    }
+
+    static List<QueueEntry> BuildRankedCandidates(List<QueueEntry> queue, QueueEntry anchor, int spread)
+    {
+        var ordered = queue
+            .Where(x => x.Session.PlayerId == anchor.Session.PlayerId ||
+                        Math.Abs(x.RankPoints - anchor.RankPoints) <= spread)
+            .OrderBy(x => x.Session.PlayerId == anchor.Session.PlayerId ? -1 : Math.Abs(x.RankPoints - anchor.RankPoints))
+            .ThenBy(x => x.EnqueuedAtUtc);
+
+        // Đảm bảo chênh lệch giữa người Rank cao nhất và thấp nhất trong nhóm không vượt quá spread
+        var candidates = new List<QueueEntry>();
+        int minRank = anchor.RankPoints;
+        int maxRank = anchor.RankPoints;
+        foreach (var x in ordered)
+        {
+            if (candidates.Count >= Protocol.MaxPlayers) break;
+            if (!IsDistinctForRoom(candidates, x)) continue;
+
+            int nextMin = Math.Min(minRank, x.RankPoints);
+            int nextMax = Math.Max(maxRank, x.RankPoints);
+            if (nextMax - nextMin > spread) continue;
+
+            candidates.Add(x);
+            minRank = nextMin;
+            maxRank = nextMax;
+        }
+
+        return candidates;
+    }
+
+    /// <summary>Tính số người thực sự có thể ghép chung với từng entry (dùng đúng luật spread và lọc trùng).</summary>
+    static Dictionary<string, int> ComputeCompatibleCountsLocked(List<QueueEntry> queue, DateTime nowUtc)
+    {
+        var counts = new Dictionary<string, int>(queue.Count);
+        foreach (var entry in queue)
+            counts[entry.Session.PlayerId] = 1;
+
+        if (queue.Count < 2)
+            return counts;
+
+        bool isRanked = queue[0].IsRanked;
+        var orderedByWait = queue.OrderBy(x => x.EnqueuedAtUtc).ToList();
+
+        if (!isRanked)
+        {
+            var group = PickDistinctCandidates(orderedByWait, Protocol.MaxPlayers);
+            foreach (var member in group)
+                counts[member.Session.PlayerId] = group.Count;
+
+            foreach (var entry in orderedByWait)
+            {
+                if (counts[entry.Session.PlayerId] > 1) continue;
+                var soloGroup = new List<QueueEntry> { entry };
+                foreach (var other in orderedByWait)
+                {
+                    if (soloGroup.Count >= Protocol.MaxPlayers) break;
+                    if (IsDistinctForRoom(soloGroup, other))
+                        soloGroup.Add(other);
+                }
+                counts[entry.Session.PlayerId] = soloGroup.Count;
+            }
+
+            return counts;
+        }
+
+        foreach (var anchor in orderedByWait)
+        {
+            int spread = GetRankSpread(anchor, nowUtc);
+            var candidates = BuildRankedCandidates(queue, anchor, spread);
+            foreach (var member in candidates)
+            {
+                if (candidates.Count > counts[member.Session.PlayerId])
+                    counts[member.Session.PlayerId] = candidates.Count;
+            }
+        }
+
+        return counts;
+    }
+
+    static bool IsDistinctForRoom(List<QueueEntry> selected, QueueEntry candidate)
+    {
+        var candAcc = BuildAccountKey(candidate.Session);
+        return selected.All(s =>
+            s.Session.PlayerId != candidate.Session.PlayerId &&
+            !string.Equals(BuildAccountKey(s.Session), candAcc, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(s.Session.PlayerName, candidate.Session.PlayerName, StringComparison.OrdinalIgnoreCase));
+    }
+
+    static List<QueueEntry> PickDistinctCandidates(IEnumerable<QueueEntry> ordered, int max)
+    {
+        var result = new List<QueueEntry>();
+        foreach (var x in ordered)
+        {
+            if (result.Count >= max) break;
+            if (IsDistinctForRoom(result, x)) result.Add(x);
+        }
+        return result;
+    }
+
+    static void BroadcastQueueStatusLocked(List<QueueEntry> queue, DateTime nowUtc, bool force = false)
+    {
+        if (queue.Count == 0) return;
+        var compatibleCounts = ComputeCompatibleCountsLocked(queue, nowUtc);
+        foreach (var entry in queue)
+            SendStatusLocked(entry, compatibleCounts.GetValueOrDefault(entry.Session.PlayerId, 1), nowUtc, force);
+    }
+
+    static void SendStatusLocked(QueueEntry entry, int queuedCount, DateTime nowUtc, bool force = false)
+    {
+        int elapsed = Math.Max(0, (int)Math.Floor((nowUtc - entry.EnqueuedAtUtc).TotalSeconds));
+        if (!force && elapsed == entry.LastSentElapsedSec && queuedCount == entry.LastSentQueueCount)
+            return;
+
+        entry.LastSentElapsedSec = elapsed;
+        entry.LastSentQueueCount = queuedCount;
         var json = Message.Create(
             MessageTypes.MatchStatus,
             new MatchStatusPayload(entry.IsRanked, queuedCount, Protocol.MinPlayers, elapsed)).ToJson();
